@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Market Terminal</title>
+<meta name="description" content="Personal market terminal: news, watchlist, charts, sentiment, COT positioning, options data and economic calendar. Public data, refreshed hourly.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="brand">MARKET TERMINAL</div>
+  <form id="command-form" autocomplete="off">
+    <input id="command" type="text" placeholder="Type a code (TOPNEWS, NEWS, MON, CHT, INOV, SENT, COT, OPT, CAL) or a ticker, then Enter" aria-label="Command bar">
+  </form>
+  <div id="updated" class="updated">Loading data…</div>
+</header>
+<div id="tape" class="tape" aria-label="Market ticker tape"></div>
+<nav id="tabs" aria-label="Terminal views"></nav>
+<main id="view"><p class="muted">Loading…</p></main>
+<footer>
+  <p>Built on free public data (Yahoo Finance, RSS news, Polymarket, Kalshi, X posts via unofficial Nitter RSS mirrors, CFTC, Cboe delayed data, Forex Factory calendar with PipAtlas actuals). Not LSEG/Reuters data. Quotes and options chains are delayed; GEX and flow figures are modelled estimates; nothing here is financial advice.</p>
+  <p id="source-status" class="muted"></p>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
