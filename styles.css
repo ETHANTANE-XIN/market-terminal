@@ -273,3 +273,21 @@ td[data-time] { white-space: normal; font-size: 12px; }
   .brand { font-size: 14px; }
   .brand img { width: 19px; height: 19px; }
 }
+.history-note, .contracts small, .calendar small, ul.news .news-note {
+  color: var(--muted); display: block; font: 12px/1.5 "Segoe UI", system-ui, sans-serif; margin-top: 5px;
+}
+.history-note { font-variant-numeric: tabular-nums; }
+.contracts td:first-child { min-width: 250px; }
+.contracts small.warn { color: var(--accent); }
+ul.news .news-note { position: relative; }
+ul.news .news-note a { position: relative; color: var(--accent); font-size: inherit; }
+ul.news .news-note a::before { content: none; }
+.source-alert { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 0 0 14px; font-size: 13px; }
+.source-alert button { text-decoration: underline; margin-left: 8px; color: var(--accent); }
+@media (max-width: 740px) {
+  .history-note { font-size: 11px; }
+  .contracts td:first-child { min-width: 190px; }
+}
+.source-alert { margin: 14px auto 0; }
+.source-alert[hidden] { display: none; }
+.session-label { display: block; font-size: 11px; }

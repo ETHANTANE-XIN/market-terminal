@@ -87,9 +87,12 @@ const ranges = [[0,"Live"],[1,"1M"],[3,"3M"],[6,"6M"],[12,"1Y"]];
 const labelFor = q => ({"^GSPC":"S&P 500","^IXIC":"Nasdaq","^DJI":"Dow Jones","^STI":"STI",
   "GC=F":"Gold","CL=F":"WTI crude","SI=F":"Silver","BTC-USD":"Bitcoin","ETH-USD":"Ethereum",
   "^VIX":"VIX","^TNX":"US 10Y","DX-Y.NYB":"DXY"})[q.symbol] || (q.symbol.endsWith("=X") ? q.label : q.symbol);
-const price = q => fmt(q.price, q.price < 10 ? 4 : q.symbol.endsWith("=X") || q.symbol === "SI=F" ? 3 : 2);
+const price = q => q.symbol === "^TNX" ? fmt(q.price,3) + "%" : fmt(q.price, q.price < 10 ? 4 : q.symbol.endsWith("=X") || q.symbol === "SI=F" ? 3 : 2);
 const watching = () => DATA.quotes.filter(q => !hiddenSymbols.has(q.symbol));
-const movers = (a,b) => (Math.abs(b.change_pct ?? 0) - Math.abs(a.change_pct ?? 0));
+const movers = (a,b) => {
+  const group = q=>quotePeriod(q) === "Day" ? "" : quotePeriod(q);
+  return group(a).localeCompare(group(b)) || Math.abs(b.change_pct ?? 0)-Math.abs(a.change_pct ?? 0);
+};
 const more = (page,label) => `<button class="text-link" data-view="${page}">${label} ${icon("arrow")}</button>`;
 const sectionHead = (glyph,title,action="") => `<div class="section-head"><h2>${icon(glyph)}${title}</h2>${action}</div>`;
 const chips = (items,selected,attr) => `<div class="chips">${items.map(item => {
@@ -98,28 +101,53 @@ const chips = (items,selected,attr) => `<div class="chips">${items.map(item => {
 }).join("")}</div>`;
 
 function newsTime(value) {
-  // Some RSS timestamps have no offset. Keep their supplied time zone unspecified.
   if (!value) return "Time unavailable";
-  if (/(?:Z|UT|GMT|UTC|[+-]\d\d:?\d\d)$/i.test(value)) return sgt(value);
-  return `${esc(value)} (publisher time)`;
+  if (/(?:Z|UT|GMT|UTC|[+-]\d\d:?\d\d)$/i.test(value)) {
+    return Number.isFinite(Date.parse(value)) ? sgt(value) : "Time unavailable";
+  }
+  return `${esc(value)} (time zone unspecified)`;
+}
+
+// Preserve publisher wording. These source comparisons apply only to the
+// audited articles and sessions, never to a later headline about the index.
+const headlineChecks = new Map([
+  ["https://www.investing.com/news/stock-market-news/morocco-stocks-higher-at-close-of-trade-moroccan-all-shares-up-035-5104099",
+    ["2026-12-25 15:10:03", "up 0.35%", "Casablanca Stock Exchange", "reports a 0.23% decline to 16,147.27 on 25 Dec.",
+      "https://www.casablanca-bourse.com/sites/default/files/bulletins/2026-12/fr/BCFR_20261225.pdf"]],
+  ["https://www.investing.com/news/stock-market-news/japan-stocks-lower-at-close-of-trade-nikkei-225-down-059-5104070",
+    ["2026-12-25 07:05:04", "down 0.59%", "Nikkei", "reports a 0.61% decline to 60,245.04 on 25 Dec.",
+      "https://indexes.nikkei.co.jp/en/nkave/archives/summary?dt=12252026&idx=nk225"]],
+  ["https://www.investing.com/news/stock-market-news/russia-stocks-higher-at-close-of-trade-moex-russia-index-up-108-5104120",
+    ["2026-12-25 21:20:03", "up 1.08%", "PRIME", "reports +1.06% for the 25 Dec regular session. The headline’s session is unclear.",
+      "https://1prime.ru/20261225/rynok-876394078.html"]]
+]);
+function headlineNote(story) {
+  const check = headlineChecks.get(story.link);
+  if (!check) return "";
+  const [stamp, claim, publisher, detail, url] = check;
+  if (story.published !== stamp || !story.title.includes(claim)) return "";
+  return `<small class="news-note">${externalLink(url,publisher)} ${detail}</small>`;
 }
 
 function newsList(items) {
   if (!items.length) return '<p class="empty">No matching headlines.</p>';
   return '<ul class="news stories">' + items.map(n =>
     `<li><div class="src">${esc(n.source)} <span>·</span> ${newsTime(n.published)} ${n.cached ? " · Cached" : ""}</div>
-      ${externalLink(n.link,n.title)}${icon("external")}</li>`).join("") + "</ul>";
+      ${externalLink(n.link,n.title)}${icon("external")}${headlineNote(n)}</li>`).join("") + "</ul>";
 }
+const storyTopic = n => ["CNBC","MarketWatch","Investing.com","Investing.com FX"].includes(n.source)
+  ? headlineCategory(n.title) : n.category;
 function newsMatches() {
   const term = newsQuery.trim().toLowerCase();
-  return DATA.news.filter(n => (newsCategory === "All" || n.category === newsCategory)
+  return DATA.news.filter(n => (newsCategory === "All" || storyTopic(n) === newsCategory)
     && `${n.title} ${n.source}`.toLowerCase().includes(term));
 }
 function viewNews() {
-  const categories = ["All", ...new Set(DATA.news.map(n => n.category))];
+  const categories = ["All", ...new Set(DATA.news.map(storyTopic))];
   if (!categories.includes(newsCategory)) newsCategory = "All";
   return `<section class="panel">${sectionHead("news","News monitor",
     '<input class="inline" id="news-query" type="search" aria-label="Filter headlines" placeholder="Filter headlines or publishers" value="'+esc(newsQuery)+'">')}
+    <p class="muted">Headlines come directly from publishers. Check figures against the linked sources. Topics are automatic and the order is approximate when a feed omits its time zone.</p>
     ${chips(categories,newsCategory,"category")}
     <div id="news-results">${newsList(newsMatches())}</div></section>`;
 }
@@ -127,10 +155,17 @@ function viewNews() {
 function chartPoints(q,months) {
   return months ? recentHistory(q.history,months) : livePoints(q);
 }
-function chartReturn(history,months) {
+function chartReturn(history,months,q) {
   if (!months) return `${history.length} observation${history.length===1 ? "" : "s"} · SGT`;
   const ret = history.length > 1 && history[0][1] ? (history.at(-1)[1]/history[0][1]-1)*100 : null;
-  return `${ranges.find(r=>r[0]===months)[1]} return ${pct(ret)}`;
+  return `${ranges.find(r=>r[0]===months)[1]} ${q?.symbol==="^TNX" ? "yield change" : "price return"} ${pct(ret)}`;
+}
+function sessionNote(q,history) {
+  if (!history.length) return "No daily series available.";
+  const [end,last] = history.at(-1);
+  const gaps = (q.history_gaps || []).filter(date=>date >= history[0][0]);
+  const units = q.symbol === "^TNX" ? "%" : "";
+  return `${esc(q.history_source || "Yahoo Finance")}${q.history_source==="Coinbase" ? " UTC closes" : ""} · ${esc(history[0][0])} – ${esc(end)} · Last daily value ${compactNumber(last)}${units}${gaps.length ? ` <span class="warn">Missing ${gaps.length} daily bar${gaps.length===1?"":"s"} (${esc(gaps.slice(0,3).join(", "))}${gaps.length>3?"…":""})</span>` : ""}`;
 }
 function chartPanel(q,months,compact) {
   if (!q) return '<section class="panel empty">No quote data available.</section>';
@@ -145,8 +180,9 @@ function chartPanel(q,months,compact) {
     <div class="chart-head"><div class="current"><strong data-price>${price(q)}</strong> <span data-change>${pct(q.change_pct)}</span> <small data-period>${quotePeriod(q)}</small></div>
       ${chips(ranges,months,"range")}</div>
     <canvas class="chart" id="main-chart"></canvas>
-    <div class="chart-foot"><span>${esc(q.currency)} · <span data-time>${quoteTime(q)}</span></span><span data-return>${chartReturn(history,months)}</span></div>
-    ${compact ? "" : `<p class="muted">${months ? "Daily prices from Yahoo Finance through " + esc(history.at(-1)?.[0] || "—") + "." : "Up to 15 minutes of observations from this tab, sampled once per second when available."} Prices may be delayed. Use the arrow keys or move across the chart to inspect values.</p>
+    <div class="chart-foot"><span>${q.symbol==="^TNX" ? "Yield" : q.symbol.startsWith("^") ? "Points" : esc(q.currency)} · <span data-time>${quoteTime(q)}</span></span><span data-return>${chartReturn(history,months,q)}</span></div>
+    ${months ? `<div class="history-note">${sessionNote(q,history)}</div>` : ""}
+    ${compact ? "" : `<p class="muted">${months ? (q.symbol==="^TNX" ? "Relative change in yield, shown in percent." : "Returns compare the first and last daily values and exclude dividend reinvestment. The latest daily bar may still be forming. The quoted session change can use a different baseline.") : "Up to 15 minutes of observations from this tab, sampled once per second when available. Gaps over 90 seconds break the line."} Prices may be delayed. Use the arrow keys or move across the chart to inspect values.</p>
       ${chips(DATA.quotes.map(s=>s.symbol),q.symbol,"chart")}`}
   </section>`;
 }
@@ -160,27 +196,28 @@ function calendarPreview() {
   const upcoming = important.filter(e=>Date.parse(e.date)>Date.now());
   const rows = upcoming.length ? upcoming.slice(0,5) : important.slice(-5).reverse();
   return `<section class="panel calendar-preview">${sectionHead("calendar","Economic calendar",more("CAL","View all"))}
-    <div class="subhead">${upcoming.length ? "Upcoming" : "Recent"} high-impact events · SGT</div>
+    <div class="subhead">${upcoming.length ? "Upcoming" : "Recent"} · High impact per Forex Factory</div>
     ${rows.length ? rows.map(e=>`<button data-view="CAL" class="event">
-      <span class="event-code">${esc(e.country)}</span><span>${esc(e.title)}<small>${sgt(e.date)}</small></span>
-      <span class="result">${upcoming.length ? countdown(e) : hasValue(e.actual) ? esc(e.actual) : "—"}</span>
+      <span class="event-code">${esc(e.country)}</span><span>${esc(releaseTitle(e))}<small>${sgt(e.date)}</small></span>
+      <span class="result">${upcoming.length ? countdown(e) : hasValue(e.actual) ? esc(e.actual) : countdown(e)}</span>
     </button>`).join("") : '<p class="empty">No high-impact events in this snapshot.</p>'}</section>`;
 }
 
-const topMovers = () => watching().filter(q=>Number.isFinite(q.change_pct)).sort(movers).slice(0,6);
+const topMovers = () => watching().filter(q=>quotePeriod(q)==="Day" && Number.isFinite(q.change_pct) && !q.cached).sort(movers).slice(0,6);
 function moverRow(q) {
   return `<button class="move-row" data-quote="${esc(q.symbol)}" data-chart="${esc(q.symbol)}" title="${esc(q.label)} · ${quotePeriod(q)} · ${quoteTime(q)}">
-    <span>${esc(labelFor(q))}</span><canvas class="spark" data-spark="${esc(q.symbol)}"></canvas>
+    <span>${esc(labelFor(q))}<small class="session-label" data-session>${esc(sgt(q.as_of).split(",")[0])} SGT</small></span><canvas class="spark" data-spark="${esc(q.symbol)}"></canvas>
     <span data-price>${price(q)}</span><span data-change>${pct(q.change_pct)}</span></button>`;
 }
 function viewTopnews() {
   return `<div class="dashboard">
     ${chartPanel(quote(overviewSymbol) || DATA.quotes[0],overviewMonths,true)}
-    <section class="panel movers">${sectionHead("mover","Top movers",more("MON","Watchlist"))}
+    <section class="panel movers">${sectionHead("mover","Day movers",more("MON","Watchlist"))}
       <div class="move-row subhead"><span>Instrument</span><span>3M trend</span><span>Last</span><span>Change</span></div>
       ${topMovers().map(moverRow).join("") || '<p class="empty">No daily moves in your watchlist.</p>'}
     </section>
-    <section class="panel headlines">${sectionHead("news","Latest headlines",more("NEWS","All news"))}
+    <section class="panel headlines">${sectionHead("news","Publisher headlines",more("NEWS","All news"))}
+      <small>Quotes in headlines may differ from official closes.</small>
       ${newsList(DATA.news.slice(0,6))}
     </section>
     ${calendarPreview()}
@@ -203,8 +240,8 @@ function viewMon() {
   if (watchOrder === "name") list.sort((a,b)=>a.label.localeCompare(b.label));
   const available = DATA.quotes.filter(q=>hiddenSymbols.has(q.symbol));
   return `<section class="panel watch">${sectionHead("list",`Watchlist <small>${list.length}</small>`,
-    chips([["default","Default"],["movers","Biggest moves"],["name","A–Z"]], watchOrder,"order"))}
-    <p class="muted">${savedLocally ? "Changes are saved in this browser." : "Storage unavailable. Changes last for this visit."} Select an instrument to open its chart.</p>
+    chips([["default","Default"],["movers","Moves by period"],["name","A–Z"]], watchOrder,"order"))}
+    <p class="muted">${savedLocally ? "Changes are saved in this browser." : "Storage unavailable. Changes last for this visit."} Select an instrument to open its chart. Moves are ranked within each period. Session dates can vary by market. Day shows the provider’s session change, which may differ from consecutive chart values.</p>
     ${available.length ? `<div class="chips add-list"><button class="text-link" data-restore>Restore all</button>
       ${available.map(q=>`<button data-add="${esc(q.symbol)}">+ ${esc(q.symbol)}</button>`).join("")}</div>` : ""}
     ${list.length ? quoteTable(list,true) : '<p class="empty">Your watchlist is empty. Add an instrument above.</p>'}</section>`;
@@ -222,64 +259,90 @@ function viewInov() {
   return `<div class="grid">${groups.map(([name,syms])=>`<section class="panel"><h2>${name}</h2>
     ${quoteTable(syms.map(quote).filter(Boolean))}</section>`).join("")}</div>`;
 }
-function probBar(p) {
-  const colour = p >= 50 ? "var(--green)" : "var(--red)";
-  return `<div class="bar"><div style="left:0;width:${Math.min(100, Math.max(0, p))}%;background:${colour}"></div></div>`;
+const compactNumber = n => Number.isFinite(n) ? n.toLocaleString("en-SG",{maximumFractionDigits:4}) : "—";
+function closingTime(value) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "—";
+  return new Date(value).toLocaleString("en-GB",{timeZone:"Asia/Singapore",day:"numeric",month:"short",
+    year:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 }
-
 function viewSent() {
   const s = DATA.sentiment || {};
-  const poly = (s.polymarket || []).map((m) =>
-    `<tr><td>${externalLink(m.url, m.title)}
-     <br><span class="muted">${m.market && m.market !== m.title ? esc(m.market) + " · " : ""}${esc(m.outcome || "First outcome")}</span></td>
-     <td>${fmt(m.probability_pct, 1)}%</td><td>${probBar(m.probability_pct)}</td>
-     <td>$${fmtInt(m.volume_24h)}</td></tr>`).join("");
-  const kalshi = (s.kalshi || []).map((m) =>
-    `<tr><td>${externalLink(m.url, m.title)}
-     <br><span class="muted">${esc(m.series)}${m.subtitle ? " · " + esc(m.subtitle) : ""}</span></td>
-     <td>${fmt(m.probability_pct, 1)}%</td><td>${probBar(m.probability_pct)}</td>
-     <td>${fmtInt(m.volume_24h)}</td><td class="muted">${sgt(m.close_time)}</td></tr>`).join("");
+  const flags = m=>[...(m.flags || []),...(m.cached ? ["Cached quote"] : [])]
+    .map(flag=>`<small class="warn">${esc(flag)}</small>`).join("");
+  const visible = stamp => Date.parse(stamp) > Date.now();
+  const poly = (s.polymarket || []).filter(m=>visible(m.end_date)).map(m =>
+    `<tr data-until="${esc(m.end_date)}"><td>${externalLink(m.url,m.market)}
+       <small>${esc(m.outcome)} · #${esc(m.market_id)}</small>${flags(m)}</td>
+     <td>${compactNumber(m.probability_pct)}%</td><td>${compactNumber(m.bid)} / ${compactNumber(m.ask)}</td>
+     <td>${compactNumber(m.volume_24h)}</td><td>${compactNumber(m.event_volume_24h)}</td>
+     <td>${closingTime(m.end_date)}</td></tr>`).join("");
+  const kalshi = (s.kalshi || []).filter(m=>visible(m.close_time)).map(m =>
+    `<tr data-until="${esc(m.close_time)}"><td>${externalLink(m.url,m.title)}
+       <small>${esc(m.ticker)} · ${esc(m.subtitle)}</small>${flags(m)}</td>
+     <td>${compactNumber(m.probability_pct)}%</td><td>${compactNumber(m.yes_bid)} / ${compactNumber(m.yes_ask)}</td>
+     <td>${compactNumber(m.volume_24h)}</td><td>${closingTime(m.close_time)}</td></tr>`).join("");
   const x = s.x || {};
-  const xPosts = (x.posts || []).map((post) =>
+  const xPosts = (x.posts || []).map(post =>
     `<li>${externalLink(post.link, post.text)}
      <div class="src">${esc(post.label)} (@${esc(post.account)}) · ${sgt(post.published)}</div></li>`).join("");
-  const xPanel = xPosts ? `<div class="panel"><h3>X / Twitter — latest posts from market accounts</h3>
-    <p class="muted">Public posts from unofficial Nitter RSS mirrors${x.status && x.status !== "ok" ? " — mirrors currently unreachable, showing last fetched posts" : ""}. Posts may contain unverified claims.</p>
-    <ul class="news">${xPosts}</ul></div>` : "";
-  return `<div class="panel"><h2>Prediction markets & public posts</h2>
-    <p class="muted">Polymarket shows the first outcome price for each event’s most traded contract. Kalshi shows the midpoint of the yes bid and ask. Figures reflect the snapshot time.</p></div>
-  <div class="panel"><h3>Polymarket — most traded (24h)</h3>
-    <table><tr><th>Event / market</th><th>Prob.</th><th></th><th>24h volume</th></tr>${poly || '<tr><td colspan="4">No data in latest refresh.</td></tr>'}</table></div>
-  <div class="panel"><h3>Kalshi — macro &amp; markets contracts</h3>
-    <table><tr><th>Contract</th><th>Prob.</th><th></th><th>24h volume</th><th>Closes</th></tr>${kalshi || '<tr><td colspan="5">No data in latest refresh.</td></tr>'}</table></div>
-  ${xPanel}`;
+  return `<div class="panel"><h2>Prediction markets &amp; public posts</h2>
+    <p class="muted">Snapshot checked ${sgt(DATA.meta.sources.sentiment.updated_at)}. Percentages represent contract prices on a $1 scale. They can diverge from the odds of an event. Bid and ask are in dollars. Quotes can move or settle between checks.</p></div>
+  <div class="panel"><h3>Polymarket · Selected outcomes</h3>
+    <p class="muted">First outcome of the most traded eligible contract per event, sampled from the top 40 events by 24h volume. Only open, two-sided markets with a future end time qualify. End times are scheduled.</p>
+    <table class="contracts"><thead><tr><th>Question / outcome</th><th>Price</th><th>Bid / ask</th><th>Contract 24h ($)</th><th>Event 24h ($)</th><th>Ends · SGT</th></tr></thead><tbody>${poly || '<tr><td colspan="6">No eligible quotes available.</td></tr>'}</tbody></table></div>
+  <div class="panel"><h3>Kalshi · Macro and markets</h3>
+    <p class="muted">Up to three two-sided YES quotes per series, ranked by 24h contract volume. The midpoint can differ from an executable price. Links open the series.</p>
+    <table class="contracts"><thead><tr><th>Contract</th><th>YES midpoint</th><th>Bid / ask</th><th>Contracts · 24h</th><th>Closes · SGT</th></tr></thead><tbody>${kalshi || '<tr><td colspan="5">No eligible quotes available.</td></tr>'}</tbody></table></div>
+  <div class="panel"><h3>Public posts · X</h3>
+    <p class="muted">Unofficial RSS mirrors · Claims and authorship are unverified. ${x.status === "ok" ? "" : "Current feed unavailable. Any posts shown are cached."}</p>
+    ${xPosts ? `<ul class="news">${xPosts}</ul>` : ""}</div>`;
 }
 
 function viewCot() {
   const rowsAll = DATA.cot || [];
   const groups = ["All", ...new Set(rowsAll.map((r) => r.group))];
+  function indexLabel(value) {
+    if (!Number.isFinite(value)) return "—";
+    if (value === 0 || value === 100) return String(value);
+    if (value < 0.1) return "&lt;0.1";
+    if (value > 99.9) return "&gt;99.9";
+    return fmt(value, 1);
+  }
+  const comparison = (change,date) => date
+    ? `${signed(change)}<br><small>vs ${esc(date)}</small>` : "—";
   const rows = rowsAll.filter((r) => cotGroup === "All" || r.group === cotGroup)
     .map((r) => {
       const pctOi = r.spec_net_pct_oi;
-      const width = Math.min(50, Math.abs(pctOi));
-      const bar = `<div class="bar"><div style="${pctOi >= 0
+      const width = Math.min(50, Math.abs(pctOi) / 2);
+      const bar = Number.isFinite(pctOi) ? `<div class="bar" aria-hidden="true"><div style="${pctOi >= 0
         ? `left:50%;width:${width}%` : `left:${50 - width}%;width:${width}%`};
-        background:${pctOi >= 0 ? "var(--green)" : "var(--red)"}"></div></div>`;
-      return `<tr><td>${esc(r.name)}<br><span class="muted">${esc(r.group)} · ${esc(r.report_date)}</span></td>
-        <td>${signed(r.spec_net)}</td><td>${pctOi == null ? "—" : fmt(pctOi, 1) + "%"}</td><td>${bar}</td>
-        <td>${signed(r.spec_change_wow)}</td><td>${fmtInt(r.cot_index)}</td>
+        background:${pctOi >= 0 ? "var(--green)" : "var(--red)"}"></div></div>` : "";
+      // Old snapshots used the previous report for their weekly column.
+      const current = Object.hasOwn(r,"previous_report_date");
+      const prior = current ? r.previous_report_date : r.history?.at(-2)?.[0];
+      const delta = current ? r.spec_change_since_prior : r.spec_change_wow;
+      const index = r.history_complete ? indexLabel(r.cot_index) : "—";
+      const market = [r.contract_market,r.contract_code].filter(Boolean).join(" · ");
+      return `<tr><td title="${esc(market)}">${esc(r.name)}<br><small>${esc(r.group)} · ${esc(r.report_date)}${r.cached ? " · Cached" : ""}</small></td>
+        <td>${signed(r.spec_net)}</td><td>${Number.isFinite(pctOi) ? fmt(pctOi, 1) + "%" : "—"}${bar}</td>
+        <td>${comparison(delta,prior)}</td><td>${comparison(r.spec_change_wow,r.week_ago_date)}</td>
+        <td>${index}</td>
         <td>${signed(r.comm_net)}</td><td>${fmtInt(r.open_interest)}</td>
         <td><canvas class="spark" data-cot="${esc(r.name)}"></canvas></td></tr>`;
     }).join("");
   return `<div class="panel"><h2>Futures positioning · CFTC</h2>
-    <p class="muted">Weekly Commitments of Traders report · Legacy futures only. Each market shows its report date. The COT index compares current positioning with its range over the past year.</p>
+    <p class="muted">CFTC Legacy Futures Only · Positions in contracts as of each report date. Report dates can be more or less than seven days apart.</p>
     <div class="chips">${groups.map((g) =>
       `<button data-cotgroup="${esc(g)}" aria-pressed="${cotGroup === g}">${esc(g)}</button>`).join("")}</div>
-    <table><tr><th>Market</th><th>Spec net</th><th>% of OI</th><th></th><th>Week change</th>
-    <th>COT index</th><th>Commercial net</th><th>Open interest</th><th>1Y net</th></tr>
+    <table><tr><th>Market</th><th>Spec net</th><th>% of OI</th><th>Since prior report</th><th>7-day change</th>
+    <th>1Y COT index</th><th>Commercial net</th><th>Open interest</th><th>1Y spec net</th></tr>
     ${rows || '<tr><td colspan="9">No COT data in latest refresh.</td></tr>'}</table>
     <details><summary>How to read this</summary>
-    <p>Spec net is the difference between non-commercial long and short positions. OI means open interest. A COT index of 100 marks the highest net position in the trailing window, and 0 marks the lowest.</p></details></div>`;
+    <p>Spec net is non-commercial longs minus shorts. Commercial net uses the same calculation for commercial traders. Positive values mean net long, negative values mean net short. The percentage divides spec net by total open interest (OI).</p>
+    <p>Both changes compare spec net with the date shown. The seven-day column needs a report exactly seven calendar days earlier. A dash means the comparison or value is unavailable.</p>
+    <p>Net positioning can rise through new longs or closed shorts. A commercial position may hedge another exposure. Yen futures rise with yen strength against the dollar, the opposite direction to USD/JPY. Treasury futures track bond prices, while the 10Y quote on the Markets tab is a yield.</p>
+    <p>The terminal scales spec net over the trailing calendar year, from 0 at the lowest report to 100 at the highest. A flat or incomplete range has no index. A high reading can still be net short. Positioning alone does not predict a price move.</p>
+    <p>${externalLink("https://publicreporting.cftc.gov/Commitments-of-Traders/Legacy-Futures-Only/6dca-aqww","CFTC data")} · ${externalLink("https://www.cftc.gov/MarketReports/CommitmentsofTraders/ExplanatoryNotes/index.htm","Trader definitions")}</p></details></div>`;
 }
 
 function viewOpt() {
@@ -289,86 +352,153 @@ function viewOpt() {
   const chain = chains[optSymbol] || chains.SPY || Object.values(chains)[0];
   const pcr = m.pcr_latest || {};
   const pcrCards = [["Total", pcr.total], ["Index", pcr.index], ["Equity", pcr.equity],
-    ["ETP", pcr.etp], ["SPX", pcr.spx], ["VIX", pcr.vix]]
-    .map(([k, v]) => `<span><b>${k} put/call</b>${v == null ? "—" : fmt(v)}</span>`).join("");
+    ["ETP", pcr.etp], ["SPX family", pcr.spx], ["VIX", pcr.vix]]
+    .map(([k, v]) => `<span><b>${k} put/call</b>${fmt(v)}</span>`).join("");
+  const percent = (v, dp = 2) => Number.isFinite(v) ? fmt(v, dp) + "%" : "—";
+  const stamp = value => {
+    if (!value) return "Time unavailable";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return esc(value) + " close";
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(value))
+      return esc(value.replace("T", " ")) + " ET";
+    return "File dated " + esc(value);
+  };
+  const indices = ["vix", "skew", "vvix"].map(key => {
+    const q = m[key];
+    return `<span><b>${key.toUpperCase()}</b>${fmt(q?.price)} ${pct(q?.change_pct)}
+      <br><small>${q?.cached ? "Cached · " : ""}${stamp(q?.as_of)}</small></span>`;
+  }).join("");
   let chainHtml = '<p class="muted">No chain data in latest refresh.</p>';
   if (chain) {
     optSymbol = chain.symbol;
+    const series = r => esc(r?.expiry) + (chain.symbol === "SPX" && r?.root
+      ? ` · ${esc(r.root)} ${r.root === "SPXW" ? "PM" : "AM"}` : "");
     const expiryRows = (chain.expiries || []).map((e) =>
-      `<tr><td>${esc(e.expiry)}</td><td>${fmt(e.max_pain)}</td>
-       <td>${e.expected_move == null ? "—" : "±" + fmt(e.expected_move)}</td>
+      `<tr><td>${series(e)}</td><td>${fmt(e.max_pain)}${e.max_pain_high == null ? "" : "–" + fmt(e.max_pain_high)}</td>
+       <td>${fmt(e.atm_strike)}</td><td>${fmt(e.expected_move, 3)}</td>
        <td>${fmtInt(e.call_oi)}</td><td>${fmtInt(e.put_oi)}</td>
        <td>${fmtInt(e.call_volume)}</td><td>${fmtInt(e.put_volume)}</td></tr>`).join("");
-    const deltaRows = ((chain.delta_chain || {}).rows || []).map((r) =>
-      `<tr><td>${fmt(r.call_delta, 3)}</td><td>${r.call_iv == null ? "—" : fmt(r.call_iv, 1) + "%"}</td>
+    const deltaRows = (chain.delta_chain?.rows || []).map((r) =>
+      `<tr><td>${fmt(r.call_delta, 3)}</td><td>${percent(r.call_iv)}</td>
        <td>${fmtInt(r.call_oi)}</td><td><b>${fmt(r.strike)}</b></td>
-       <td>${fmtInt(r.put_oi)}</td><td>${r.put_iv == null ? "—" : fmt(r.put_iv, 1) + "%"}</td>
+       <td>${fmtInt(r.put_oi)}</td><td>${percent(r.put_iv)}</td>
        <td>${fmt(r.put_delta, 3)}</td></tr>`).join("");
     const unusual = (chain.unusual_volume || []).map((u) =>
-      `<tr><td>${esc(u.type)}</td><td>${fmt(u.strike)}</td><td>${esc(u.expiry)}</td>
+      `<tr><td>${esc(u.type)}</td><td>${fmt(u.strike)}</td><td>${series(u)}</td>
        <td>${fmtInt(u.volume)}</td><td>${fmtInt(u.open_interest)}</td>
-       <td>${u.iv == null ? "—" : fmt(u.iv, 1) + "%"}</td></tr>`).join("");
+       <td>${percent(u.iv)}</td></tr>`).join("");
     const skew = chain.skew;
     chainHtml = `
     <div class="kv">
       <span><b>${esc(chain.symbol)} spot (delayed)</b>${fmt(chain.spot)}</span>
-      <span><b>IV30</b>${chain.iv30 == null ? "—" : fmt(chain.iv30, 1) + "%"}</span>
-      <span><b>Put/call (volume)</b>${chain.pcr_volume == null ? "—" : fmt(chain.pcr_volume)}</span>
-      <span><b>Put/call (open interest)</b>${chain.pcr_oi == null ? "—" : fmt(chain.pcr_oi)}</span>
+      <span><b>IV30</b>${percent(chain.iv30)}</span>
+      <span><b>Put/call (volume)</b>${fmt(chain.pcr_volume)}</span>
+      <span><b>Put/call (open interest)</b>${fmt(chain.pcr_oi)}</span>
       <span><b>Modelled net GEX / 1% move</b>${Number.isFinite(chain.net_gex) ? chain.net_gex.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:0}) : "—"}</span>
-      <span><b>Call wall / put wall</b>${fmt(chain.call_wall)} / ${fmt(chain.put_wall)}</span>
-      ${skew ? `<span><b>25Δ skew (${esc(skew.expiry)})</b>${skew.skew_vol_pts > 0 ? "+" : ""}${fmt(skew.skew_vol_pts, 1)} vol pts (put IV ${fmt(skew.put_iv, 1)}% vs call IV ${fmt(skew.call_iv, 1)}%)</span>` : ""}
+      <span><b>Peak positive / negative GEX strikes</b>${fmt(chain.call_wall)} / ${fmt(chain.put_wall)}</span>
+      <span><b>Near 25Δ skew${skew ? " · " + series(skew) : ""}</b>${skew ? `${skew.skew_vol_pts > 0 ? "+" : ""}${fmt(skew.skew_vol_pts)} vol pts
+      <br><small>Put ${fmt(skew.put_delta, 3)}Δ · ${percent(skew.put_iv)} IV / Call ${fmt(skew.call_delta, 3)}Δ · ${percent(skew.call_iv)} IV</small>` : "—"}</span>
     </div>
-    <p class="muted">Cboe timestamp ${esc(chain.as_of)} · Delayed quotes. GEX assumes dealers are long calls and short puts. Volume comparisons cannot identify trade direction. A missing expected move means the at-the-money call and put lacked a usable pair of quotes.</p>
-    <h3>${esc(chain.symbol)} — by expiry: max pain &amp; expected move</h3>
-    <table><tr><th>Expiry</th><th>Max pain</th><th>Expected move</th><th>Call OI</th><th>Put OI</th><th>Call vol</th><th>Put vol</th></tr>${expiryRows}</table>
-    <h3>${esc(chain.symbol)} — modelled GEX by strike (≤45 days)</h3>
+    <p class="muted">${chain.cached ? "<b>Cached chain. Contract eligibility may have changed.</b> " : ""}Underlying last trade · ${stamp(chain.as_of)}. ${chain.calculated_at ?
+      `Chain checked ${sgt(chain.calculated_at)}. Ratios and activity cover all eligible standard expirations at that check.` :
+      "Earlier snapshot. Expired or nonstandard contracts may be included."}
+      ${chain.early_close_calendar_known === false ? "Early closes are unverified for this year. The filter assumes a 16:00 ET close." : ""}</p>
+    <h3>${esc(chain.symbol)} — nearest expirations</h3>
+    <table><tr><th>Expiry</th><th>Max pain</th><th>ATM strike</th><th>Straddle mid</th><th>Call OI</th><th>Put OI</th><th>Call vol</th><th>Put vol</th></tr>${expiryRows}</table>
+    <p class="muted">Straddle mid adds the call and put midpoints in price points. A dash indicates an unavailable estimate.</p>
+    <h3>${esc(chain.symbol)} — modelled GEX by strike · 0–45 days · ±15% of spot</h3>
+    <p class="muted">This scenario assumes dealers hold long calls and short puts. Actual positions are unknown.</p>
     <canvas class="chart" id="gex-chart"></canvas>
-    <h3>${esc(chain.symbol)} — delta chain (${esc((chain.delta_chain || {}).expiry || "")})</h3>
+    <h3>${esc(chain.symbol)} — delta chain · ${series(chain.delta_chain)}</h3>
     <table><tr><th>Call Δ</th><th>Call IV</th><th>Call OI</th><th>Strike</th><th>Put OI</th><th>Put IV</th><th>Put Δ</th></tr>${deltaRows}</table>
     <h3>${esc(chain.symbol)} — unusual volume (delayed)</h3>
+    <p class="muted">Top 10 by volume where volume exceeds both 500 contracts and reported open interest. Trade direction is unknown.</p>
     <table><tr><th>Type</th><th>Strike</th><th>Expiry</th><th>Volume</th><th>Open interest</th><th>IV</th></tr>
     ${unusual || '<tr><td colspan="6">None flagged in the delayed chain.</td></tr>'}</table>`;
   }
   return `<div class="panel"><h2>Options · Cboe</h2>
-    <p class="muted">Market-wide put/call ratios and volatility indices appear first. <a href="#chain" id="jump-chain">Jump to the ${esc(optSymbol)} options chain</a> or select another symbol below. GLD tracks gold.</p>
-    <details><summary>How to read this — options basics</summary>
-      <p><b>Call vs put:</b> a call gains if price rises above its strike; a put gains if price falls below its strike. Traders use them to bet or to hedge.</p>
-      <p><b>Strike &amp; expiry:</b> every contract has a price level (strike) and a deadline (expiry). After expiry it is worthless unless it finished in the money.</p>
-      <p><b>Delta:</b> roughly how much the option price moves for a $1 move in the underlying, and a rough guide to the chance of expiring in the money. A 0.25-delta call is well out of the money.</p>
-      <p><b>IV (implied volatility) &amp; skew:</b> IV is the future move size baked into option prices. Skew compares downside put IV with upside call IV — puts costing more means traders pay up for crash protection.</p>
-      <p><b>Put/call ratio:</b> put volume divided by call volume. High readings mean lots of hedging/bearish bets; it does not show whether puts were bought or sold.</p>
-      <p><b>Max pain</b> is the strike with the smallest aggregate intrinsic payout across open contracts for that expiry.</p>
-      <p><b>Expected move:</b> the ± range options pricing implies by expiry, from the at-the-money straddle.</p>
-      <p><b>GEX / walls:</b> an estimate of how dealer hedging might dampen (positive GEX) or amplify (negative GEX) moves, and the strikes with the biggest modelled exposure. Exact dealer positions are not public, so treat it as a model, not a fact.</p>
-      <p><b>Unusual volume:</b> contracts trading more than their open interest — someone is active there, but delayed data cannot tell you if they bought or sold.</p>
+    <p class="muted">${chain ? `<a href="#chain" id="jump-chain">Jump to the ${esc(optSymbol)} options chain</a> or choose another symbol below. ` : ""}Quotes are delayed. Open interest (OI) updates separately from traded volume.</p>
+    <details><summary>How to read these numbers</summary>
+      <p><b>Calls and puts.</b> At expiry a standard call has intrinsic value above its strike and a put below it. Profit for a buyer also depends on the premium paid and costs.</p>
+      <p><b>Put/call ratio.</b> Divide put volume by call volume, or put OI by call OI for the OI ratio. High readings alone cannot identify buyers, sellers, hedges or market direction.</p>
+      <p><b>Delta and implied volatility.</b> Delta estimates the premium change for a one-point rise in the underlying, all else equal. IV is annualised volatility implied by options prices. IV30 covers 30 days.</p>
+      <p><b>Skew.</b> Put IV minus call IV in volatility points. We use the closest available deltas to −0.25 and +0.25 within 0.05 at the first eligible series at least seven days out.</p>
+      <p><b>ATM straddle.</b> At the listed strike nearest spot, add both bid/ask midpoints. Both bids must be positive and no higher than their asks. At that premium a buyer breaks even at expiry at the strike plus or minus the premium before costs. This gives no guaranteed trading range.</p>
+      <p><b>Max pain.</b> The listed strike or range minimising total intrinsic payout weighted by open interest. It does not predict the settlement price.</p>
+      <p><b>Gamma exposure.</b> Estimated change in dollar delta from gamma for a 1% rise, using gamma × OI × 100 × spot² × 0.01 with calls positive and puts negative. Peaks mark the largest signed exposures under this assumption.</p>
+      <p><b>Coverage.</b> The settlement filter removes expiring SPX and SPXO series at 09:30 ET. It removes SPXW, equity and ETF series at 16:00 ET or 13:00 ET on scheduled early closes in the <a href="https://www.cboe.com/about/hours/us-options/" target="_blank" rel="noopener">2026–2027 Cboe calendar</a>. Trading hours can differ from these cutoffs.</p>
     </details></div>
-  <div class="panel"><h3>Market-wide — Cboe official put/call ratios ${pcr.date ? "(" + esc(pcr.date) + ")" : ""}</h3>
+  <div class="panel"><h3>Cboe daily volume put/call ratios ${pcr.date ? "· " + esc(pcr.date) : ""}</h3>
     <div class="kv">${pcrCards}</div>
     <canvas class="chart" id="pcr-chart"></canvas>
-    <p class="muted">Daily official ratios, raw volume only — no buy/sell intent. Chart: total put/call, last ${((m.pcr_history) || []).length} sessions.</p></div>
+    <p class="muted">Total ratio over ${(m.pcr_history || []).length} published sessions. <a href="https://www.cboe.com/markets/us/options/market-statistics/daily" target="_blank" rel="noopener">Cboe daily statistics</a> include the full reported session. The SPX family combines SPX, SPXW and SPXO.</p></div>
   <div class="panel"><h3>Volatility indices · Cboe delayed</h3>
-    <div class="kv">
-      <span><b>VIX</b>${m.vix ? fmt(m.vix.price) + " " + pct(m.vix.change_pct) : "—"}</span>
-      <span><b>VIX 1Y percentile</b>${m.vix_percentile_1y == null ? "—" : fmtInt(m.vix_percentile_1y) + "%"}</span>
-      <span><b>SKEW</b>${m.skew ? fmt(m.skew.price) : "—"}</span>
-      <span><b>VVIX</b>${m.vvix ? fmt(m.vvix.price) : "—"}</span>
+    <div class="kv">${indices}
+      <span><b>VIX percentile · 252 closes</b>${percent(m.vix_percentile_1y, 1)}</span>
     </div>
     <canvas class="chart" id="vix-chart"></canvas>
-    <p class="muted">Cboe timestamp ${esc(m.vix?.as_of || "unavailable")}. The market overview uses Yahoo Finance quotes, which may differ.</p></div>
+    <p class="muted">Changes use the prior official close. The percentile is the share of the last 252 closes below the displayed VIX. The chart shows up to 90 daily closes.</p></div>
   <div class="panel" id="chain"><h3>${esc(optSymbol)} options chain</h3>
     <div class="chips">${Object.values(chains).map((c) =>
-      `<button data-opt="${esc(c.symbol)}" aria-pressed="${c.symbol === optSymbol}">${esc(c.label)}</button>`).join("")}</div>
+      `<button data-opt="${esc(c.symbol)}" aria-pressed="${c.symbol === optSymbol}">${esc(c.label)}${c.cached ? " · Cached" : ""}</button>`).join("")}</div>
     ${chainHtml}</div>`;
 }
+
 const hasValue = value => value !== null && value !== undefined && value !== "";
-const daySG = date => new Date(date).toLocaleDateString("en-CA",{timeZone:"Asia/Singapore"});
+const singaporeDay = new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Singapore"});
+const daySG = date => singaporeDay.format(new Date(date));
+
+// Keep upstream titles intact for matching. U.S. and UK GDP use different
+// conventions even though both calendars abbreviate the period as q/q.
+const releaseUnits = new Map([
+  ["USD|ADP Weekly Employment Change", "weekly average over 4 weeks"],
+  ["USD|New Home Sales", "seasonally adjusted annual rate"],
+  ["USD|Crude Oil Inventories", "weekly change in barrels"],
+  ["USD|Natural Gas Storage", "weekly change in cubic feet"],
+  ["USD|Core Durable Goods Orders m/m", "excluding transportation"],
+  ["GBP|Current Account", "GBP"],
+  ["GBP|Public Sector Net Borrowing", "GBP"]
+]);
+function releaseTitle(e) {
+  const units = e.country === "USD" && /\bGDP( Price Index)? q\/q$/i.test(e.title)
+    ? "annualized" : releaseUnits.get(`${e.country}|${e.title}`);
+  return units ? `${e.title} (${units})` : e.title;
+}
+
+// The previous column in the weekly feed can retain a value published before
+// a revision. Show both vintages only for the exact release and feed value.
+const novIncomeRelease = "https://bea.gov/news/2026/personal-income-and-outlays-november-2026";
+const priorRevisions = new Map([
+  ["AUD|2026-12-21T00:30:00Z|Private Sector Credit m/m", ["0.4%", "0.5%", "RBA",
+    "https://www.rba.gov.au/statistics/frequency/fin-agg/2026/fin-agg-1126.html"]],
+  ["USD|2026-12-22T15:00:00Z|CB Consumer Confidence", ["103.3", "102.4", "Conference Board",
+    "https://www.conference-board.org/topics/consumer-confidence/"]],
+  ["USD|2026-12-23T13:30:00Z|Durable Goods Orders m/m", ["0.2%", "0.1%", "Census",
+    "https://www.census.gov/manufacturing/m3/adv/current/index.html"]],
+  ["USD|2026-12-23T13:30:00Z|Personal Income m/m", ["0.7%", "0.8%", "BEA", novIncomeRelease]],
+  ["USD|2026-12-23T13:30:00Z|Personal Spending m/m", ["0.3%", "0.2%", "BEA", novIncomeRelease]],
+  ["USD|2026-12-23T15:00:00Z|New Home Sales", ["701K", "632K", "Census",
+    "https://www.census.gov/construction/nrs/pdf/newressales_202611.pdf"]]
+]);
+function priorReading(e) {
+  if (!hasValue(e.previous)) return "—";
+  const prior = esc(e.previous);
+  const stamp = Date.parse(e.date);
+  if (!Number.isFinite(stamp) || stamp > Date.now()) return prior;
+  const date = new Date(stamp).toISOString().replace(".000Z","Z");
+  const note = priorRevisions.get(`${e.country}|${date}|${e.title}`);
+  if (!note || note[0] !== e.previous) return prior;
+  const [,revised,source,url] = note;
+  return `${prior}<br><small>${externalLink(url, `Revised ${revised} · ${source}`)}</small>`;
+}
+
 function countdown(event, now=Date.now()) {
   const minutes = Math.ceil((Date.parse(event.date)-now)/60000);
   if (event.impact === "Holiday") return "Holiday";
   if (!Number.isFinite(minutes)) return "—";
-  if (hasValue(event.actual)) return "Reported";
-  if (minutes <= 0) return "No result";
+  if (minutes <= 0) {
+    if (hasValue(event.actual)) return event.actual_cached ? "Reported · cached" : "Reported";
+    return calendarNotice(event) ? "Non-numeric" : "Not available";
+  }
   const h = Math.floor(minutes/60);
   return h>=24 ? `in ${Math.floor(h/24)}d ${h%24}h` : h ? `in ${h}h ${minutes%60}m` : `in ${minutes}m`;
 }
@@ -381,25 +511,33 @@ function viewCal() {
   const filtered = events.filter(e =>
     (calFilter.impact === "All" || e.impact === calFilter.impact) &&
     (calFilter.currency === "All" || e.country === calFilter.currency) &&
-    (calFilter.when === "all" || (calFilter.when === "today" ? daySG(e.date) === today : Date.parse(e.date)>Date.now())));
+    (calFilter.when === "all" || (calFilter.when === "today" ? daySG(e.date) === today :
+      e.impact === "Holiday" ? daySG(e.date) > today : Date.parse(e.date) > Date.now())));
+  filtered.sort((a,b)=>daySG(a.date).localeCompare(daySG(b.date)) ||
+    Number(b.impact === "Holiday") - Number(a.impact === "Holiday") || Date.parse(a.date) - Date.parse(b.date));
   let lastDay = "";
   const rows = filtered.map(e=>{
     const day = new Date(e.date).toLocaleDateString("en-SG",
       {timeZone:"Asia/Singapore",weekday:"short",day:"2-digit",month:"short",year:"numeric"});
     const header = day !== lastDay ? `<tr class="date"><th colspan="8">${esc(day)}</th></tr>` : "";
     lastDay = day;
-    return header + `<tr><td>${new Date(e.date).toLocaleTimeString("en-GB",{timeZone:"Asia/Singapore",hour:"2-digit",minute:"2-digit"})}</td>
+    const holiday = e.impact === "Holiday";
+    const clock = holiday ? "All day" : new Date(e.date).toLocaleTimeString("en-GB",
+      {timeZone:"Asia/Singapore",hour:"2-digit",minute:"2-digit"});
+    const released = !holiday && Date.parse(e.date) <= Date.now() && hasValue(e.actual);
+    return header + `<tr><td>${clock}</td>
       <td>${esc(e.country)}</td><td><span class="badge impact-${esc(e.impact)}">${esc(e.impact)}</span></td>
-      <td>${esc(e.title)}</td><td><strong>${hasValue(e.actual) ? esc(e.actual) : "—"}</strong></td>
-      <td>${hasValue(e.forecast) ? esc(e.forecast) : "—"}</td><td>${hasValue(e.previous) ? esc(e.previous) : "—"}</td>
+      <td>${esc(releaseTitle(e))}</td><td><strong>${released ? esc(e.actual) : "—"}</strong></td>
+      <td>${hasValue(e.forecast) ? esc(e.forecast) : "—"}</td><td>${priorReading(e)}</td>
       <td class="muted" data-countdown="${events.indexOf(e)}">${countdown(e)}</td></tr>`;
   }).join("");
   return `<section class="panel">${sectionHead("calendar","Economic calendar")}
-    <p class="muted">Singapore time · Forex Factory schedule and PipAtlas results. A dash means no value was supplied in this snapshot.</p>
+    <p class="muted">Singapore time · Forex Factory supplies the schedule, impact ratings and forecasts. PipAtlas supplies reported results. A dash means no figure is available.</p>
+    <p class="muted">Previous values may be unrevised or refer to an earlier estimate for the same period. Linked revisions are shown where checked. K, M and B mean thousand, million and billion.</p>
     <div class="filters">${chips([["all","All dates"],["today","Today"],["upcoming","Upcoming"]],calFilter.when,"calwhen")}
     ${chips([["All","All impacts"],["High","High only"]],calFilter.impact,"calimpact")}
     <select id="currency" aria-label="Currency">${currencies.map(c=>`<option value="${esc(c)}" ${c===calFilter.currency ? "selected" : ""}>${c==="All" ? "All currencies" : esc(c)}</option>`).join("")}</select></div>
-    ${rows ? `<table class="calendar"><thead><tr><th>SGT</th><th>Ccy</th><th>Impact</th><th>Event</th><th>Actual</th><th>Forecast</th><th>Previous</th><th>Status</th></tr></thead>
+    ${rows ? `<table class="calendar"><thead><tr><th>SGT</th><th>Ccy</th><th>Impact</th><th>Event</th><th>Actual</th><th>Forecast</th><th>Previous (feed)</th><th>Status</th></tr></thead>
       <tbody>${rows}</tbody></table>` : '<p class="empty">No events match the filters in this snapshot.</p>'}
     </section>`;
 }
@@ -409,7 +547,7 @@ const RENDER = { TOPNEWS: viewTopnews, NEWS: viewNews, MON: viewMon, CHT: viewCh
 
 function paintMainChart(q,months) {
   const points = chartPoints(q,months);
-  drawLine($("main-chart"),points,undefined,q.label,!months);
+  drawLine($("main-chart"),points,undefined,q.label,!months,q.history_gaps);
   if (!months) document.querySelector("[data-return]").textContent = chartReturn(points,months);
 }
 function afterRender() {
@@ -418,7 +556,7 @@ function afterRender() {
     const q = quote(primary ? chartSymbol : overviewSymbol) || DATA.quotes[0];
     if (q) paintMainChart(q,primary ? chartMonths : overviewMonths);
   }
-  document.querySelectorAll("[data-spark]").forEach(c => drawLine(c,recentHistory(quote(c.dataset.spark)?.history,3)));
+  document.querySelectorAll("[data-spark]").forEach(c => drawLine(c,recentHistory(quote(c.dataset.spark)?.history,3),undefined,undefined,false,quote(c.dataset.spark)?.history_gaps));
   if (view === "COT") document.querySelectorAll("[data-cot]").forEach(c=>{
     drawLine(c,DATA.cot.find(r=>r.name === c.dataset.cot)?.history);
   });

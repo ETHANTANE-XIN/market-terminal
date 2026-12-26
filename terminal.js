@@ -43,6 +43,7 @@ function render() {
   }
   afterRender();
   markRecent();
+  updateFeedAlert();
   if (wasInside) {
     const target = active.id ? $(active.id) : [...root.querySelectorAll("button")].find(el =>
       Object.entries(active.dataset).some(([key,value])=>el.dataset[key] === value));
@@ -224,18 +225,38 @@ $("view").addEventListener("input",ev=>{
   $("news-results").innerHTML = newsList(newsMatches());
 });
 const names = {quotes:"Quotes",news:"News",sentiment:"Sentiment",cot:"CFTC positioning",options:"Options",calendar:"Calendar"};
+function updateFeedAlert() {
+  const sections = {TOPNEWS:["quotes","news","calendar"],NEWS:["news"],SENT:["sentiment"],
+    OPT:["options"],COT:["cot"],CAL:["calendar"]}[view] || ["quotes"];
+  const limits = {quotes:20, news:30, calendar:30, sentiment:45, options:240, cot:420};
+  const warnings = [];
+  for (const key of sections) {
+    const source = DATA.meta.sources[key];
+    const elapsed = (Date.now()-Date.parse(source?.updated_at))/60000;
+    if (!source || !Number.isFinite(elapsed)) warnings.push(names[key]+" unavailable");
+    else if (source.status!=="ok" || elapsed>limits[key]) {
+      const label = source.status!=="ok" ? source.status : "older snapshot";
+      warnings.push(`${names[key]} · ${label} · ${sgt(source.updated_at)}`);
+    }
+  }
+  const alert = $("feed-alert");
+  alert.hidden = !warnings.length;
+  alert.querySelector("span").textContent = warnings.join("  /  ");
+}
 function updateStatus() {
+  updateFeedAlert();
   const {generated_at,sources} = DATA.meta;
   const issues = Object.values(sources).filter(s=>s.status!=="ok").length;
   updateDirectStatus();
   $("updated").title = `Snapshot ${sgt(generated_at)} · View data status`;
   $("updated").disabled = $("source-status").disabled = false;
-  $("source-status").textContent = issues ? `Snapshot · ${issues} incomplete ${issues===1 ? "feed" : "feeds"}` : "Snapshot · All feeds available";
+  $("source-status").textContent = issues ? `Snapshot · ${issues} incomplete ${issues===1 ? "feed" : "feeds"}` : "Snapshot · Feed status";
   $("source-details").innerHTML = `<p>Snapshot from ${sgt(generated_at)}</p>`+
     Object.entries(sources).map(([key,s])=>`<div class="source">
       <strong>${esc(names[key] || key)}</strong> <span class="${s.status === "ok" ? "up" : "warn"}">${esc(s.status)}</span>
       <small>${sgt(s.updated_at)}</small><p>${esc(s.detail)}</p></div>`).join("");
 }
+$("feed-alert").addEventListener("click",()=>$("sources").showModal());
 for (const id of ["source-status","updated"]) $(id).addEventListener("click",()=>$("sources").showModal());
 
 function fitTape() {
@@ -298,7 +319,7 @@ async function load(manual=false) {
     if (!response.ok) throw Error(`HTTP ${response.status}`);
     next = await response.json();
     lastDownload = Date.now();
-    if (!Number.isFinite(Date.parse(next?.meta?.generated_at)) || !next.meta.sources ||
+    if (next?.meta?.format_version !== 2 || !Number.isFinite(Date.parse(next?.meta?.generated_at)) || !next.meta.sources ||
         !Array.isArray(next.quotes) || !next.quotes.length || !Array.isArray(next.news) ||
         !Array.isArray(next.cot) || !Array.isArray(next.calendar) || !next.options || !next.sentiment)
       throw Error("Incomplete snapshot");
@@ -346,7 +367,9 @@ function checkVisible() {
   if (document.hidden) return;
   if (DATA) {
     updateStatus();
-    if (view === "CAL") {
+    if (view === "SENT" && [...document.querySelectorAll("[data-until]")].some(row=>Date.parse(row.dataset.until)<=Date.now())) {
+      render();
+    } else if (view === "CAL") {
       const today = daySG(Date.now());
       let refilter = calFilter.when === "today" && lastDay !== today;
       for (const cell of document.querySelectorAll("[data-countdown]")) {

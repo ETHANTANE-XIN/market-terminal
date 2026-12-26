@@ -35,8 +35,8 @@ class ScheduleTests(unittest.TestCase):
         self.enterContext(patch.object(data, "SECTIONS", list(self.fetchers.items())))
         self.old = {key: {"status": "partial", "detail": "cached one entry",
                           "updated_at": data.now_iso()} for key in self.fetchers}
-        self.previous = {"meta": {"generated_at": data.now_iso(), "sources": self.old},
-                         **{key: ["old"] for key in self.fetchers}}
+        self.previous = {"meta": {"format_version": 2, "generated_at": data.now_iso(), "sources": self.old},
+                         **{key: [{"value": "old"}] for key in self.fetchers}}
         self.path.write_text(json.dumps(self.previous), encoding="utf-8")
 
     def test_quotes_always_refresh_and_skips_preserve_source_metadata(self):
@@ -58,7 +58,7 @@ class ScheduleTests(unittest.TestCase):
     def test_manual_fetch_refreshes_every_source(self):
         self.assertEqual(data.main(), 0)
         for fn in self.fetchers.values():
-            fn.assert_called_once_with(["old"])
+            fn.assert_called_once_with([{"value": "old"}])
 
     def test_missing_section_triggers_refresh_despite_recent_metadata(self):
         self.previous["calendar"] = []

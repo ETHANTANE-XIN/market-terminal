@@ -56,19 +56,22 @@ test("Yahoo sends only requested symbols, restores subscriptions and cleans up",
       close() { this.readyState = 3; }
     }};
   vm.runInNewContext(source, ctx);
-  const feed = ctx.createYahooFeed(["^GSPC", "BTC-USD", "bad symbol", "^GSPC"],
+  const feed = ctx.createYahooFeed(["^GSPC", "BTC-USD", "bad symbol", "^GSPC", "USDJPY=X", "USDSGD=X"],
     q => ticks.push(q), s => states.push(s));
   feed.start();
   feed.start();
   assert.equal(sockets.length,1);
   const first = sockets[0];
   first.onopen();
-  assert.deepEqual(first.sent, [{subscribe:["^GSPC","BTC-USD"]}]);
+  assert.deepEqual(first.sent, [{subscribe:["^GSPC","BTC-USD","USDJPY=X","USDSGD=X"]}]);
   feed.refresh();
   assert.equal(first.sent.length, 2);
   first.onmessage({data:frame("SPY")});
   first.onmessage({data:frame("^GSPC")});
   assert.equal(ticks.length, 1);
+  first.onmessage({data:frame("JPY=X")});
+  first.onmessage({data:frame("SGD=X")});
+  assert.deepEqual(ticks.slice(1).map(q=>q.symbol),["USDJPY=X","USDSGD=X"]);
   first.onerror();
   assert.equal(first.readyState, 3);
   assert.equal(timers.size, 1);

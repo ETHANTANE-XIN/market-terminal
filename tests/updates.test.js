@@ -10,7 +10,7 @@ const minute = 60000;
 const iso = offset => new Date(at + offset * minute).toISOString();
 
 function harness(news = [], calendar = []) {
-  const h = {data: {news, calendar}, calls: [], changes: [], now: at,
+  const h = {data: {news, calendar}, calls: [], changes: [], checks: [], now: at,
     CNBC: [], MarketWatch: [], PipAtlas: {updated: iso(0), actualsV2: {}}};
   // Node does not provide DOMParser. Fixtures model the RSS fields read by the browser.
   class DOMParser {
@@ -38,7 +38,7 @@ function harness(news = [], calendar = []) {
     }
   };
   vm.runInNewContext(source, context);
-  h.client = context.createUpdates(() => h.data, (...args) => h.changes.push(args));
+  h.client = context.createUpdates(() => h.data, (...args) => h.changes.push(args), (...args) => h.checks.push(args));
   h.next = minutes => { h.now += minutes * minute; return h.tick(); };
   h.count = name => h.calls.filter(c => c.name === name).length;
   return h;
@@ -49,6 +49,82 @@ const story = (title, time = 0, link = "https://example.com/" + title) =>
 const event = (country, extra) => ({
   date: "2026-11-02T10:00:00-05:00", title: " GDP q/q ", country, actual: "",
   forecast: "3.2%", previous: "3.1%", impact: "High", ...extra
+});
+
+function render(data) {
+  const context = vm.createContext({URL, data,
+    Date: class extends Date { static now() { return Date.parse("2026-12-25T16:00:00Z"); } }
+  });
+  const run = code => vm.runInContext(code, context);
+  run(readFileSync(require.resolve("../app.js"), "utf8"));
+  run(source);
+  run("DATA = data");
+  return run;
+}
+
+test("headlines keep the publisher's wording, label unzoned times and annotate only the audited story", () => {
+  const news = [{
+    title:"Morocco stocks higher at close of trade; Moroccan All Shares up 0.35%",
+    link:"https://www.investing.com/news/stock-market-news/morocco-stocks-higher-at-close-of-trade-moroccan-all-shares-up-035-5104099",
+    published:"2026-12-25 15:10:03", source:"Investing.com", category:"Companies"
+  }];
+  const run = render({news});
+  const html = run('newsCategory = "Markets"; newsList(newsMatches())');
+  assert.ok(html.includes(news[0].title));
+  assert.match(html, /time zone unspecified/);
+  assert.match(html, /casablanca-bourse\.com/);
+  assert.match(html, /0\.23% decline/);
+  assert.match(run('newsTime("Fri, 25 Dec 2026 20:30:00 GMT")'), /26.*04:30 SGT/);
+  news[0].published = "2026-12-26 15:10:03";
+  assert.doesNotMatch(run("newsList(DATA.news)"), /0\.23% decline/);
+  assert.equal(run('headlineCategory("Golden State Warriors parent company is sold")'), "Companies");
+  assert.equal(run('headlineCategory("Is the stock market open?")'), "Markets");
+  assert.equal(run('headlineCategory("The Secret Santa debate")'), "Other");
+});
+
+test("calendar labels all-day holidays and non-numeric announcements without polling for results", async () => {
+  const calendar = [
+    event("EUR", {impact:"Holiday",title:"French Bank Holiday"}),
+    event("JPY", {title:"BOJ Gov Ueda Speaks",forecast:"",previous:""})
+  ];
+  const h = harness([],calendar);
+  await h.client.start();
+  await h.client.refresh();
+  assert.equal(h.count("PipAtlas"), 0);
+  const run = render({calendar});
+  const html = run("viewCal()");
+  assert.match(html, /All day/);
+  assert.match(html, /Non-numeric/);
+  assert.doesNotMatch(html, /No result/);
+  assert.match(run("calendarPreview()"), /Non-numeric/);
+});
+
+test("calendar applies units by currency and preserves dated revisions separately from prior feed values", () => {
+  const home = event("USD", {date:"2026-12-23T10:00:00-05:00", title:"New Home Sales",
+    actual:"562K", previous:"701K", forecast:"655K"});
+  const run = render({calendar:[home, event("USD",{title:"Final GDP q/q"}), event("GBP",{title:"Final GDP q/q"})]});
+  const html = run("viewCal()");
+  assert.match(html, /seasonally adjusted annual rate/);
+  assert.match(html, /701K.*newressales_202611\.pdf.*Revised 632K/);
+  assert.equal(html.match(/annualized/g).length, 1);
+  home.country = "CAD";
+  assert.equal(run("priorReading(DATA.calendar[0])"), "701K");
+  home.country = "USD";
+  home.date = "2026-11-23T10:00:00-05:00";
+  assert.equal(run("priorReading(DATA.calendar[0])"), "701K");
+  home.date = "2026-12-23T10:00:00-05:00";
+  home.previous = "632K";
+  assert.equal(run("priorReading(DATA.calendar[0])"), "632K");
+});
+
+test("ambiguous release keys and missing-value placeholders never become actuals", async () => {
+  const h = harness([], [event("USD"),event("USD", {title:"GDP q-q"}),event("CAD")]);
+  h.PipAtlas = {updated:iso(0), actualsV2:{
+    [at/1000 + "|USD|gdp qq"]:"2%", [at/1000 + "|CAD|gdp qq"]:"—"
+  }};
+  await h.client.start();
+  assert.deepEqual(h.data.calendar.map(r => r.actual), ["", "", ""]);
+  assert.equal(h.changes.length, 0);
 });
 
 test("RSS merges current headlines, deduplicates titles and links, and keeps safe HTTP links only", async () => {
@@ -71,6 +147,7 @@ test("RSS merges current headlines, deduplicates titles and links, and keeps saf
   h.MarketWatch = "invalid";
   await h.next(2);
   assert.equal(h.data.news, before);
+  assert.ok(h.checks.some(([name, time]) => name === "MarketWatch" && time === null));
 });
 
 test("RSS keeps at most 15 per source, newest first, and 60 total", async () => {

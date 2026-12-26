@@ -99,7 +99,11 @@ function createYahooFeed(symbols, onTick, onState) {
     };
     ws.onmessage = event => {
       const tick = yahooTick(event.data);
-      if (!tick || !allowed.has(tick.symbol)) return;
+      if (!tick) return;
+      // Yahoo also uses the shortened USD-base symbol for these two pairs.
+      if (tick.symbol === "JPY=X" && allowed.has("USDJPY=X")) tick.symbol = "USDJPY=X";
+      if (tick.symbol === "SGD=X" && allowed.has("USDSGD=X")) tick.symbol = "USDSGD=X";
+      if (!allowed.has(tick.symbol)) return;
       lastSeen = Date.now();
       delay = 2000;
       onTick(tick);

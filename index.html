@@ -43,11 +43,12 @@
       <button id="next-ticker" aria-label="Next tickers" hidden>›</button>
     </div>
   </div>
+  <div id="feed-alert" class="wrap source-alert" hidden><span></span><button type="button" aria-haspopup="dialog">View data status</button></div>
   <main id="view" tabindex="-1" class="wrap"><p class="muted">Loading the latest snapshot…</p></main>
   <noscript>Enable JavaScript to read the market data.</noscript>
   <footer class="wrap">
     <button id="source-status" aria-haspopup="dialog" disabled>Data sources</button>
-    <span>Prices may be delayed · Singapore time (SGT) · For information only. Options analytics are estimates.</span>
+    <span>Prices may be delayed · Singapore time (SGT) unless specified · For information only. Options analytics are estimates.</span>
   </footer>
   <dialog id="sources" aria-labelledby="source-heading">
     <div class="section-head"><h2 id="source-heading">Data status</h2>
@@ -57,7 +58,7 @@
     <div id="feed-details"></div>
     <p class="muted">While this tab is visible, your browser connects to Coinbase, Yahoo Finance, CNBC, MarketWatch and PipAtlas. Exchange delays apply. Green dots mark quotes timed within the last 90 seconds. Coinbase changes cover 24 hours.</p>
     <div id="source-details"></div>
-    <p class="muted">GitHub schedules a snapshot every five minutes. Runs can be delayed or skipped. Each source has its own refresh time.</p>
+    <p class="muted">GitHub schedules a snapshot every five minutes. Runs can be delayed or skipped. Each source has its own refresh time. Successful retrieval does not verify the provider’s claims.</p>
     <a class="text-link" href="https://github.com/ETHANTANE-XIN/market-terminal/actions/workflows/update-data.yml" target="_blank" rel="noopener">View refresh history ↗</a>
   </dialog>
   <div id="notice" role="status" aria-live="polite"></div>

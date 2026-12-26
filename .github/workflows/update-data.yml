@@ -54,18 +54,23 @@ jobs:
           const fs = require("node:fs");
           const committed = Date.parse(require("./data.json").meta.generated_at);
           const published = Date.parse(require("./_site/data.json").meta.generated_at);
-          if (published > committed) fs.copyFileSync("_site/data.json", "data.json");
+          const current = require("./data.json").meta.format_version;
+          const compatible = require("./_site/data.json").meta.format_version === current;
+          if (published > committed && compatible) fs.copyFileSync("_site/data.json", "data.json");
+          if (published > committed && !compatible) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "migrate=true\n");
+          }
           if (Date.now() - committed >= 24 * 60 * 60 * 1000) {
             fs.appendFileSync(process.env.GITHUB_OUTPUT, "checkpoint=true\n");
           }
           NODE
 
       - name: Refresh quotes and other due sources
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' && steps.baseline.outputs.migrate != 'true'
         run: python scripts/fetch_data.py --scheduled
 
-      - name: Refresh all sources manually
-        if: github.event_name == 'workflow_dispatch'
+      - name: Refresh all sources on demand or after a data format change
+        if: github.event_name == 'workflow_dispatch' || steps.baseline.outputs.migrate == 'true'
         run: python scripts/fetch_data.py
 
       - name: Stage and validate the Pages snapshot

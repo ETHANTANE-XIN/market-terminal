@@ -78,4 +78,6 @@ for (const [symbol, chain] of Object.entries(chains)) {
   rows(chain.delta_chain?.rows ?? [], "delta chain", item => Number.isFinite(item.strike));
   rows(chain.unusual_volume, "unusual volume", item => date(item.expiry) && Number.isFinite(item.strike));
 }
+if (d.meta.format_version===2) require("./accuracy").checkAccuracy(d);
+else assert(!process.argv.includes("--require-version"),"Refresh the legacy snapshot before publication");
 console.log("Site validated:", d.quotes.length, "quotes,", d.news.length, "headlines");

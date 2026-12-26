@@ -12,13 +12,13 @@ Press **/** to search by name, ticker or command. Use the arrow keys and **Enter
 
 | Command | View |
 | --- | --- |
-| `TOPNEWS` | Chart, biggest watchlist moves, headlines and economic events |
+| `TOPNEWS` | Chart, biggest day moves on the watchlist, headlines and economic events |
 | `NEWS` | Search headlines and publishers or filter by category. Sources include MarketWatch, CNBC and Investing.com’s general and FX feeds. |
 | `MON` | Sort, hide or restore instruments. This browser remembers hidden symbols when local storage is available. |
-| `CHT` | Live observations or daily Yahoo Finance prices and returns over one month to one year |
+| `CHT` | Live observations or daily history and returns over one month to one year |
 | `INOV` | Indices, commodities, crypto, currencies, rates, volatility, stocks and ETFs |
 | `SENT` | Polymarket and Kalshi prices and public X posts via unofficial Nitter mirrors |
-| `COT` | Weekly CFTC futures positioning by market group |
+| `COT` | CFTC futures positioning by market group, with prior-report and seven-day changes |
 | `OPT` | Cboe options, initially set to SPY. Try `OPT GLD` for the gold ETF. |
 | `CAL` or `ECON` | This week’s Forex Factory events and available PipAtlas results. Filter by date, impact or currency. |
 
@@ -42,13 +42,21 @@ Browser updates stay in the tab. GitHub receives no stream of trades from your b
 
 This dashboard is for personal reference only. Respect [Yahoo’s restrictions on redistribution](https://help.yahoo.com/kb/SLN2310.html) and [PipAtlas’s personal, non-commercial use terms](https://pipatlas.com/api-docs).
 
+## Reading the figures
+
+- **Quotes and charts.** Day is the provider’s session change. Its reference price can differ from the last daily bar. Chart returns compare the first and last daily values in the selected window. Yahoo dates use the exchange time zone. [Cboe](https://www.cboe.com/tradable-products/vix/vix-historical-data) supplies VIX history and the change when the quote matches the same session’s close. BTC and ETH use complete Coinbase UTC days for history. If that history is unavailable, the chart identifies the Yahoo series and any detected gaps. The 10-year Treasury quote is a percentage yield.
+- **[COT](https://ethantane-xin.github.io/market-terminal/#COT).** [CFTC Legacy Futures Only](https://publicreporting.cftc.gov/Commitments-of-Traders/Legacy-Futures-Only/6dca-aqww) gives positions as of the report date. The [release schedule](https://www.cftc.gov/MarketReports/CommitmentsofTraders/ReleaseSchedule/index.htm) can produce several reports in one week. Spec net is non-commercial longs minus shorts in contracts. Seven-day change requires a report exactly seven days earlier. The 1Y index locates the current net between the trailing calendar year’s minimum (0) and maximum (100). It can be high with a net short position. It conveys no forecast of direction or probability.
+- **Options.** Each expiry table distinguishes contract roots. Binary series and contracts past estimated settlement are excluded. Gamma exposure assumes positive calls and negative puts, a 100 multiplier, a 1% spot move, strikes within 15% of spot and expirations up to 45 days away. Actual dealer positioning is unknown. Max pain and the at-the-money straddle cost are estimates. Volume can reflect opening or closing trades.
+- **Prediction markets.** Prices represent a selected contract on a $1 scale. [Polymarket](https://docs.polymarket.com/concepts/prices-orderbook) supplies the outcome price. Kalshi uses the midpoint of the YES bid and ask. Contract prices can diverge from event probabilities. The displayed subset excludes closed and one-sided quotes at collection.
+- **Calendar and news.** Results must match the release time, currency and normalized name. The feed’s previous value can be revised. Links to checked revisions are tied to specific releases. Headlines preserve the source’s wording. Automatic categories, publisher claims and public posts can contain errors.
+
 ## Publishing on GitHub Pages
 
 Choose **Settings → Pages → Source → GitHub Actions**. Push to `main` to publish code changes. For a full data refresh, open [Publish Market Terminal](https://github.com/ETHANTANE-XIN/market-terminal/actions/workflows/update-data.yml) and select **Run workflow** on `main`. The dashboard’s refresh button only checks for available updates.
 
 The [workflow](.github/workflows/update-data.yml) runs only in a public repository on a [free standard GitHub-hosted runner](https://docs.github.com/en/billing/concepts/product-billing/github-actions). It requests a run every five minutes, the shortest [GitHub Actions schedule](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). GitHub may delay or skip runs.
 
-Every run downloads and validates this site’s published `data.json` and uses the newer of the published and committed copies. If the download or validation fails, deployment stops. Scheduled runs call [the Python fetcher](scripts/fetch_data.py) with `--scheduled` to refresh sections as they come due.
+Every run downloads and validates this site’s published `data.json` and uses the newer compatible copy. When a newer live snapshot uses an older data format, a full refresh runs before publishing. If the download or validation fails, deployment stops. Scheduled runs call [the Python fetcher](scripts/fetch_data.py) with `--scheduled` to refresh sections as they come due.
 
 | Section | When the fetcher requests it |
 | --- | --- |
@@ -56,7 +64,9 @@ Every run downloads and validates this site’s published `data.json` and uses t
 | News and calendar | Every 10 minutes |
 | Sentiment | Every 20 minutes |
 | Options | Every 15 minutes on weekdays from 13:00 to 22:00 UTC, otherwise every three hours |
-| Weekly CFTC positioning | Every six hours |
+| CFTC positioning | Every six hours |
+
+[Pre-publication checks](tests/accuracy.js) cover dates, position balances, changes, quote consistency, options estimates, prediction prices and calendar timing. They can detect inconsistent calculations. They cannot independently establish whether a provider’s original value is correct.
 
 Successful runs publish the validated snapshot to Pages. The workflow saves a copy of `data.json` in Git roughly once a day and on manual refreshes, so the repository copy can be older than the website. Failed sections reuse earlier values when available. The previous deployment stays online if tests fail, all attempted sections fail, or more than three sections fail.
 

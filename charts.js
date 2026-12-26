@@ -141,7 +141,7 @@ function bindChart(canvas, {render, spark, last, name, readout, indexAt, initial
   };
 }
 
-function drawLine(canvas, points, color, label, live = false) {
+function drawLine(canvas, points, color, label, live = false, missing = []) {
   const ctx = canvas?.getContext("2d");
   if (!ctx) return;
   const data = (points || []).filter(p => Array.isArray(p) && Number.isFinite(p[1]));
@@ -186,21 +186,35 @@ function drawLine(canvas, points, color, label, live = false) {
       }
     }
 
-    ctx.beginPath();
-    values.forEach((v, i) => i ? ctx.lineTo(x(i), y(v)) : ctx.moveTo(x(i), y(v)));
-    ctx.strokeStyle = ink;
-    ctx.lineWidth = spark ? 1.4 : 1.9;
-    ctx.lineJoin = "round";
-    ctx.stroke();
-    ctx.lineTo(right, bottom);
-    ctx.lineTo(left, bottom);
+    // A missing daily close or a disconnected socket is not an observed move.
     const fill = ctx.createLinearGradient(0, top, 0, bottom);
     fill.addColorStop(0, ink);
     fill.addColorStop(1, "transparent");
-    ctx.globalAlpha = 0.22;
-    ctx.fillStyle = fill;
-    ctx.fill();
-    ctx.globalAlpha = 1;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = spark ? 1.4 : 1.9;
+    ctx.lineJoin = "round";
+    let start = 0;
+    for (let i=0; i<=last; i++) {
+      if (i===start) { ctx.beginPath(); ctx.moveTo(x(i),y(values[i])); }
+      else ctx.lineTo(x(i),y(values[i]));
+      if (i<last && !(live ? data[i+1][0]-data[i][0] > 90000 :
+          missing?.some(day=>day>data[i][0] && day<data[i+1][0]))) continue;
+      if (start===i) {
+        ctx.beginPath();
+        ctx.arc(x(i),y(values[i]),spark ? 1.2 : 2,0,2*Math.PI);
+        ctx.fillStyle = ink;
+        ctx.fill();
+      } else {
+        ctx.stroke();
+        ctx.lineTo(x(i), bottom);
+        ctx.lineTo(x(start), bottom);
+        ctx.globalAlpha = 0.22;
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      start = i+1;
+    }
 
     const index = cursor ?? last;
     const px = x(index), py = y(values[index]);

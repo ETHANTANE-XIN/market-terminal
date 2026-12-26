@@ -18,10 +18,16 @@ const tickClock = new Intl.DateTimeFormat("en-GB", {
 
 function quotePeriod(q) {
   if (q.source === "Coinbase") return "24h";
+  if (["BTC-USD","ETH-USD"].includes(q.symbol)) return "Yahoo";
   return ["Pre-market","Day","After hours","Extended"][q.marketHours] || "Day";
 }
 function quoteTime(q) {
-  if (!Object.hasOwn(feedState,q.source) || !Number.isFinite(Date.parse(q.as_of))) return sgt(q.as_of);
+  if (!Object.hasOwn(feedState,q.source) || !Number.isFinite(Date.parse(q.as_of))) {
+    const closeDay = q.history?.at(-1)?.[0];
+    const basis = q.change_source === "Cboe" && /^\d{4}-\d{2}-\d{2}$/.test(closeDay)
+      ? ` · Change from Cboe closes through ${closeDay}` : "";
+    return `${q.cached ? "Cached · " : ""}Yahoo · ${sgt(q.as_of)}${basis}`;
+  }
   return `${q.source} · ${tickClock.format(new Date(q.as_of))} SGT`;
 }
 function recentTick(q) {
@@ -42,6 +48,10 @@ function receiveTick(tick) {
   const at = Date.parse(tick.as_of);
   if (!q || !Object.hasOwn(feedState,tick.source) || !Number.isFinite(at) || at > Date.now()+30000 ||
       !Number.isFinite(tick.price) || tick.price <= 0 || at < Date.parse(q.as_of)) return;
+  // Do not replace a confirmed Cboe close with a replayed Yahoo zero-change tick.
+  if (q.symbol === "^VIX" && q.change_source === "Cboe" &&
+      (at === Date.parse(q.as_of) ||
+       (Math.abs(tick.price-q.price) < 0.005 && tick.as_of.slice(0,10) === q.as_of?.slice(0,10)))) return;
   // Prefer a single venue's USD trades. Avoid switching between the exchange
   // and a composite price while actual Coinbase trades are still arriving.
   if (preferCoinbase(q) && tick.source !== q.source) return;
@@ -57,7 +67,7 @@ function receiveTick(tick) {
   if (points.at(-1)?.[0] === second) points.pop();
   points.push([second,tick.price]);
   while (points[0][0] <= second-900000) points.shift();
-  Object.assign(q, {price:tick.price,as_of:tick.as_of,source:tick.source,
+  Object.assign(q, {price:tick.price,as_of:tick.as_of,source:tick.source,cached:false,change_source:tick.source,
     marketHours:tick.marketHours, change_pct:Number.isFinite(tick.change_pct) ? tick.change_pct : null});
   dirtyQuotes.add(q.symbol);
   if (paintTimer == null) paintTimer = setTimeout(flushTicks,250);
@@ -70,14 +80,17 @@ function retainNewer(next,previous) {
     const old = previous.quotes.find(row=>row.symbol===q.symbol);
     if (!old?.as_of) continue;
     if (preferCoinbase(old) || !q.as_of || Date.parse(old.as_of) > Date.parse(q.as_of) ||
-        (old.source && Date.parse(old.as_of) === Date.parse(q.as_of))) {
-      for (const field of ["price","as_of","source","marketHours","change_pct"]) q[field]=old[field];
+        (old.source && q.change_source !== "Cboe" && Date.parse(old.as_of) === Date.parse(q.as_of))) {
+      for (const field of ["price","as_of","source","marketHours","change_pct","change_source","cached"]) q[field]=old[field];
     }
   }
   for (const event of next.calendar) {
     if (hasValue(event.actual)) continue;
     const old = previous.calendar.find(item=>item.date === event.date && item.country === event.country && item.title === event.title);
-    if (old && hasValue(old.actual)) event.actual = old.actual;
+    if (old && hasValue(old.actual)) {
+      event.actual = old.actual;
+      event.actual_cached = true;
+    }
   }
   if (feedUpdates.news) {
     const extra = previous.news.filter(n=>["CNBC","MarketWatch"].includes(n.source) &&
@@ -103,7 +116,7 @@ function updateRankings() {
     rows.forEach(row=>row.remove());
     panel.querySelector(".empty")?.remove();
     panel.insertAdjacentHTML("beforeend",leaders.map(moverRow).join("") || '<p class="empty">No daily moves in your watchlist.</p>');
-    panel.querySelectorAll("[data-spark]").forEach(c=>drawLine(c,recentHistory(quote(c.dataset.spark).history,3)));
+    panel.querySelectorAll("[data-spark]").forEach(c=>drawLine(c,recentHistory(quote(c.dataset.spark).history,3),undefined,undefined,false,quote(c.dataset.spark).history_gaps));
   } else if (view === "MON" && watchOrder === "movers") {
     const body = document.querySelector(".watch tbody");
     if (!body || body.contains(document.activeElement) || body.matches(":hover")) return;
@@ -125,6 +138,8 @@ function flushTicks() {
     row.querySelector("[data-change]").innerHTML = pct(q.change_pct);
     const time = row.querySelector("[data-time]");
     if (time) time.textContent = quoteTime(q);
+    const session = row.querySelector("[data-session]");
+    if (session) session.textContent = sgt(q.as_of).split(",")[0]+" SGT";
     const period = row.querySelector("[data-period]");
     if (period) period.textContent = quotePeriod(q);
     if (row.matches("button,tr")) row.title = `${q.label} · ${quotePeriod(q)} · ${quoteTime(q)}`;

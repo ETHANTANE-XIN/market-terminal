@@ -81,3 +81,21 @@ test("version checks skip unchanged snapshots and respect the local preview inte
   assert.equal(await run("lastDownload=Date.now()-100000;checkVersion()"),false);
   assert.equal(await run("lastDownload=Date.now()-301000;checkVersion()"),true);
 });
+test("Cboe close survives an equal time replay and replaces a matching Yahoo timestamp",()=>{
+  const {run,data,ctx}=harness();
+  data.quotes=[{symbol:"^VIX",price:14.82,as_of:iso(-1000),change_pct:-5.48,change_source:"Cboe"}];
+  ctx.next=structuredClone(data);
+  run('receiveTick({...data.quotes[0],source:"Yahoo Finance",change_pct:0})');
+  assert.equal(data.quotes[0].change_pct,-5.48);
+  Object.assign(data.quotes[0],{source:"Yahoo Finance",change_pct:0});
+  run("retainNewer(next,data)");
+  assert.equal(ctx.next.quotes[0].change_pct,-5.48);
+});
+
+test("day movers do not mix Coinbase, crypto composite or after-hours periods",()=>{
+  const {run,data}=harness();
+  data.quotes=[{symbol:"BTC-USD",source:"Coinbase",change_pct:22},
+    {symbol:"ETH-USD",change_pct:15},{symbol:"NVDA",change_pct:-5,marketHours:2},
+    {symbol:"AAPL",change_pct:.1},{symbol:"SPY",change_pct:-.3}];
+  assert.equal(run("topMovers().map(q=>q.symbol).join(',')"),"SPY,AAPL");
+});

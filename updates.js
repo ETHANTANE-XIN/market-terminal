@@ -1,5 +1,22 @@
 "use strict";
 
+// Keep these rules in sync with scripts/fetch_data.py. Reclassify older
+// snapshots on display so chips and newly arriving stories use the same rules.
+function headlineCategory(title) {
+  if (/\b(?:(?:stocks|shares) (?:higher|lower) at close of trade|stock markets?)\b/i.test(title)) return "Markets";
+  if (/\b(?:gold|silver|oil|crude|opec|copper|diamonds?|commodit(?:y|ies))\b/i.test(title)) return "Commodities";
+  if (/\b(?:fed|federal reserve|inflation|cpi|gdp|jobs|payrolls?|trade balance|interest rates?|central banks?|ecb|treasur(?:y|ies)|yields?)\b/i.test(title)) return "Macro";
+  if (/\b(?:earnings|shares|company|apple|nvidia|tesla|microsoft|amazon|alphabet|meta|profits?|revenues?|openai|merchants bank|kkr)\b/i.test(title)) return "Companies";
+  if (/\b(?:retirement|life savings|rent-free|rental income|529 plan|family member|insurance gap)\b/i.test(title)) return "Personal finance";
+  if (/\b(?:markets?|stocks?|currenc(?:y|ies)|forex|dollar|yuan|sterling|loonie|crypto|ipos?|risk|kospi|nikkei|bonds?)\b/i.test(title)) return "Markets";
+  return "Other";
+}
+
+function calendarNotice(e) {
+  return ![e.actual, e.previous, e.forecast].some(v=>v != null && v !== "") &&
+    /\b(?:speaks|testifies|minutes|press conference|summary of deliberations|statistical bulletin|monthly report|policy statement)\b/i.test(e.title);
+}
+
 // These publishers support cross-origin reads. Each feed refreshes independently
 // so a network error leaves the current snapshot and the other feeds intact.
 function createUpdates(getData, onChange, onCheck = () => {}) {
@@ -14,12 +31,6 @@ function createUpdates(getData, onChange, onCheck = () => {}) {
 
   // Match scripts/fetch_data.py. Keep unzoned publisher dates independent of
   // the viewer's local time zone, and use their supplied clock for ordering.
-  function category(title) {
-    if (/gold|silver|oil|crude|opec|copper|commodit/i.test(title)) return "Commodities";
-    if (/fed|federal reserve|inflation|cpi|gdp|jobs|payroll|interest rate|central bank|ecb|treasury|yield/i.test(title)) return "Macro";
-    if (/earnings|shares|stock|apple|nvidia|tesla|microsoft|amazon|alphabet|meta|profit|revenue/i.test(title)) return "Companies";
-    return "Markets";
-  }
   function published(story) {
     const stamp = story.published || "";
     const time = /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d(:\d\d)?$/.test(stamp)
@@ -28,7 +39,7 @@ function createUpdates(getData, onChange, onCheck = () => {}) {
   }
   function updateNews(data, source, xml) {
     const doc = new DOMParser().parseFromString(xml, "application/xml");
-    if (doc.querySelector("parsererror")) return false;
+    if (doc.querySelector("parsererror")) throw Error("Invalid RSS response");
     const stories = [];
     for (const item of doc.querySelectorAll("channel > item")) {
       const field = key => item.querySelector(key)?.textContent.trim() || "";
@@ -37,9 +48,9 @@ function createUpdates(getData, onChange, onCheck = () => {}) {
       let url;
       try { url = new URL(link); } catch { continue; }
       if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
-      stories.push({title, link, source, published: date, category: category(title)});
+      stories.push({title, link, source, published: date, category: headlineCategory(title)});
     }
-    if (!stories.length) return false;
+    if (!stories.length) throw Error("No usable RSS stories");
 
     // Prefer the newest instance of each story. A partial RSS response must
     // not remove newer stories or unrelated publishers from the snapshot.
@@ -54,10 +65,11 @@ function createUpdates(getData, onChange, onCheck = () => {}) {
       Number(!!a.cached) - Number(!!b.cached) || newest(a,b));
     for (const story of all) {
       const key = story.title.toLowerCase();
-      if (seen.has(key) || links.has(story.link)) continue;
+      const link = story.link.split("#",1)[0];
+      if (seen.has(key) || links.has(link)) continue;
       if (story.source === source && count++ >= 15) continue;
       seen.add(key);
-      links.add(story.link);
+      links.add(link);
       merged.push(story);
       if (merged.length === 60) break;
     }
@@ -76,15 +88,21 @@ function createUpdates(getData, onChange, onCheck = () => {}) {
   function updateCalendar(data, payload) {
     const stamp = Date.parse(payload?.updated);
     const values = payload?.actualsV2;
-    if (!Number.isFinite(stamp) || stamp < lastActuals || !values || typeof values !== "object") return false;
+    if (!Number.isFinite(stamp) || stamp > Date.now() + minute ||
+        !values || typeof values !== "object" || Array.isArray(values)) throw Error("Invalid release feed");
+    if (stamp < lastActuals) return false;
     lastActuals = stamp;
     let changed = false;
-    for (const e of data.calendar) {
+    const keys = data.calendar.map(e => [Math.floor(releaseTime(e)/1000), e.country,
+      e.title.trim().toLowerCase().replace(/[-/]/g,"")].join("|"));
+    const unique = new Set(), duplicates = new Set();
+    for (const key of keys) (unique.has(key) ? duplicates : unique).add(key);
+    for (const [index,e] of data.calendar.entries()) {
       const at = releaseTime(e);
-      if (!unreported(e) || e.impact === "Holiday" || !Number.isFinite(at) || at > Math.min(stamp,Date.now())) continue;
-      const title = e.title.trim().toLowerCase().replace(/[-/]/g,"");
-      const value = values[`${Math.floor(at/1000)}|${e.country}|${title}`];
-      if (!(typeof value === "string" && value.trim()) && !Number.isFinite(value)) continue;
+      if (!unreported(e) || calendarNotice(e) || e.impact === "Holiday" || duplicates.has(keys[index]) ||
+          !Number.isFinite(at) || at > Math.min(stamp,Date.now())) continue;
+      const value = values[keys[index]];
+      if (!Number.isFinite(value) && (typeof value !== "string" || ["","-","—","N/A"].includes(value.trim()))) continue;
       e.actual = String(value).trim();
       changed = true;
     }
@@ -99,7 +117,7 @@ function createUpdates(getData, onChange, onCheck = () => {}) {
     if (feed.calendar) {
       const due = data.calendar.some(e => {
         const age = now - releaseTime(e);
-        return e.impact !== "Holiday" && unreported(e) && age >= 0 &&
+        return e.impact !== "Holiday" && !calendarNotice(e) && unreported(e) && age >= 0 &&
           (manual || !feed.checked || age < 30 * minute);
       });
       if (!due) return;
