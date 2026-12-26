@@ -66,3 +66,16 @@ test("one month of chart history clamps to the last day of February", () => {
   const run = terminal({});
   assert.equal(run('recentHistory([["2024-02-28",1],["2024-02-29",2],["2024-03-31",3]],1)[0][0]'), "2024-02-29");
 });
+test("Polymarket shows a different midpoint separately and hides elapsed markets",()=>{
+  const m={market:"Contract",outcome:"Yes",market_id:"1",provider_updated:"2026-01-02T16:01:00Z",
+    end_date:"2026-02-01T00:00:00Z",probability_pct:18.25,bid:.173,ask:.193};
+  const run=terminal({meta:{sources:{sentiment:{updated_at:m.provider_updated}}},
+    sentiment:{polymarket:[m,{...m,market:"Expired contract",end_date:m.provider_updated}]}});
+  const html=run("viewSent()");
+  assert.match(html,/Provider price/);
+  assert.match(html,/18\.25%<small>Midpoint 18\.3%/);
+  assert.match(html,/Updated .*00:01 SGT/);
+  assert.doesNotMatch(html,/Expired contract/);
+  m.probability_pct=18.3;
+  assert.doesNotMatch(run("viewSent()"),/<small>Midpoint/);
+});

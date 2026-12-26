@@ -270,10 +270,17 @@ function viewSent() {
   const flags = m=>[...(m.flags || []),...(m.cached ? ["Cached quote"] : [])]
     .map(flag=>`<small class="warn">${esc(flag)}</small>`).join("");
   const visible = stamp => Date.parse(stamp) > Date.now();
+  function outcomePrice(m) {
+    const midpoint = (m.bid + m.ask) * 50;
+    const detail = Number.isFinite(midpoint) && Math.abs(midpoint-m.probability_pct) > .00005
+      ? `<small>Midpoint ${compactNumber(midpoint)}%</small>` : "";
+    const time = m.provider_updated ? `<small>Updated ${sgt(m.provider_updated)}</small>` : "";
+    return `${compactNumber(m.probability_pct)}%${detail}${time}`;
+  }
   const poly = (s.polymarket || []).filter(m=>visible(m.end_date)).map(m =>
     `<tr data-until="${esc(m.end_date)}"><td>${externalLink(m.url,m.market)}
        <small>${esc(m.outcome)} · #${esc(m.market_id)}</small>${flags(m)}</td>
-     <td>${compactNumber(m.probability_pct)}%</td><td>${compactNumber(m.bid)} / ${compactNumber(m.ask)}</td>
+     <td>${outcomePrice(m)}</td><td>${compactNumber(m.bid)} / ${compactNumber(m.ask)}</td>
      <td>${compactNumber(m.volume_24h)}</td><td>${compactNumber(m.event_volume_24h)}</td>
      <td>${closingTime(m.end_date)}</td></tr>`).join("");
   const kalshi = (s.kalshi || []).filter(m=>visible(m.close_time)).map(m =>
@@ -289,7 +296,8 @@ function viewSent() {
     <p class="muted">Snapshot checked ${sgt(DATA.meta.sources.sentiment.updated_at)}. Percentages represent contract prices on a $1 scale. They can diverge from the odds of an event. Bid and ask are in dollars. Quotes can move or settle between checks.</p></div>
   <div class="panel"><h3>Polymarket · Selected outcomes</h3>
     <p class="muted">First outcome of the most traded eligible contract per event, sampled from the top 40 events by 24h volume. Only open, two-sided markets with a future end time qualify. End times are scheduled.</p>
-    <table class="contracts"><thead><tr><th>Question / outcome</th><th>Price</th><th>Bid / ask</th><th>Contract 24h ($)</th><th>Event 24h ($)</th><th>Ends · SGT</th></tr></thead><tbody>${poly || '<tr><td colspan="6">No eligible quotes available.</td></tr>'}</tbody></table></div>
+    <p class="muted">Polymarket supplies the outcome price and market update time. When the bid/ask midpoint differs, it appears below the price.</p>
+    <table class="contracts"><thead><tr><th>Question / outcome</th><th>Provider price</th><th>Bid / ask</th><th>Contract 24h ($)</th><th>Event 24h ($)</th><th>Ends · SGT</th></tr></thead><tbody>${poly || '<tr><td colspan="6">No eligible quotes available.</td></tr>'}</tbody></table></div>
   <div class="panel"><h3>Kalshi · Macro and markets</h3>
     <p class="muted">Up to three two-sided YES quotes per series, ranked by 24h contract volume. The midpoint can differ from an executable price. Links open the series.</p>
     <table class="contracts"><thead><tr><th>Contract</th><th>YES midpoint</th><th>Bid / ask</th><th>Contracts · 24h</th><th>Closes · SGT</th></tr></thead><tbody>${kalshi || '<tr><td colspan="5">No eligible quotes available.</td></tr>'}</tbody></table></div>
