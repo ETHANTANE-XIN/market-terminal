@@ -24,6 +24,22 @@ Press **/** to search by name, ticker or command. Use the arrow keys and **Enter
 
 Inspect daily values or estimated gamma exposure (GEX) by strike with a pointer, touch or arrow keys. Bookmark the URL to reopen a view. [`#CHT/SPY/3`](https://ethantane-xin.github.io/market-terminal/#CHT/SPY/3) opens SPY’s three-month chart and [`#OPT/GLD`](https://ethantane-xin.github.io/market-terminal/#OPT/GLD) selects GLD options.
 
+## Reading direction at a glance
+
+Green ▲ **Bullish**, red ▼ **Bearish** and gray ◆ **Neutral** describe the observation next to the badge. **No signal** means the data does not support a direction under these rules. A summary counts the rows in the current selection. The counts mix different instruments and do not predict an overall market move.
+
+| View | What the label describes |
+| --- | --- |
+| Overview, Watchlist, Markets | The sign of each instrument’s displayed percentage change, rounded to two decimals. A displayed zero is neutral. The first currency in an FX pair is measured against the second. VIX and the US 10Y yield refer to their own levels. Cached or undated quotes carry no direction. |
+| Charts | The quote and the selected chart window have separate labels. A positive session and a negative three-month return can coexist. Live compares the first and last observations collected in the tab. A detected gap or fewer than two observations suppresses that chart label. |
+| COT | Bullish means non-commercial traders are net long the named futures contract, bearish means net short and neutral means flat. The accompanying note describes the shift since the prior report. A short position can shrink and still be bearish by this definition. |
+| Options | The move in the selected underlying, using its own timed quote. Option volume, open interest and modelled gamma alone cannot identify who bought or sold. |
+| News | A clearly reported price move in a named market. Dated source checks take precedence over a conflicting headline. Ambiguous items remain unlabelled. |
+| Sentiment | Recent market moves are separate from contract prices. Explicit up/down outcomes need a two-sided quote favoring one side. A price above a fixed threshold can already be lower than today’s price, so the threshold alone carries no directional label. |
+| Calendar | A rule of thumb comparing a reported value with the forecast. Stronger activity or hiring and lower joblessness favor the named currency under this rule. Lower inventories than forecast favor the named commodity. In-line results are neutral. Rates, inflation, unmatched units, unreleased events and missing forecasts receive no label. |
+
+These are descriptive rules. Actual market reactions can differ. Hover over a badge for its basis.
+
 ## How fresh is the data?
 
 Select the status in the header or footer to inspect connections and source timestamps. The **Direct browser updates** switch is on by default. Turn it off to stop direct requests while keeping snapshot checks. The browser remembers this choice when local storage is available. Direct feeds automatically pause when the tab is hidden or offline and resume when visible and online.

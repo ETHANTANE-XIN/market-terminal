@@ -23,8 +23,8 @@ const fmt = (n, dp = 2) => (!Number.isFinite(n)) ? "—"
   : Number(n).toLocaleString("en-SG", { minimumFractionDigits: dp, maximumFractionDigits: dp });
 const fmtInt = (n) => (!Number.isFinite(n)) ? "—"
   : Math.round(Number(n)).toLocaleString("en-SG");
-const pct = (n) => (!Number.isFinite(n)) ? "—"
-  : `<span class="${n > 0 ? "up" : n < 0 ? "down" : "flat"}">${n > 0 ? "+" : ""}${fmt(n)}%</span>`;
+const pct = (n) => (!Number.isFinite(n)) ? "—" : Math.abs(n)<.005 ? '<span class="flat">0.00%</span>'
+  : `<span class="${n > 0 ? "up" : "down"}">${n > 0 ? "+" : ""}${fmt(n)}%</span>`;
 const signed = (n) => (!Number.isFinite(n)) ? "—"
   : `<span class="${n >= 0 ? "up" : "down"}">${n >= 0 ? "+" : ""}${fmtInt(n)}</span>`;
 const quote = (sym) => (DATA.quotes || []).find((q) => q.symbol === sym);
@@ -35,6 +35,68 @@ const sgt = (iso) => {
   return d.toLocaleString("en-SG", { timeZone: "Asia/Singapore",
     day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) + " SGT";
 };
+
+// Direction always describes a named observation, never an order instruction.
+const directionNames = {
+  bull:["▲","Bullish"], bear:["▼","Bearish"], flat:["◆","Neutral"],
+  mixed:["↕","Mixed"], none:["–","No signal"]
+};
+function directionBadge(kind,reason="",subject="") {
+  if (!Object.hasOwn(directionNames,kind)) kind="none";
+  const [mark,name] = directionNames[kind];
+  return `<span class="direction" data-direction="${kind}"${reason ? ` title="${esc(reason)}"` : ""}><span aria-hidden="true">${mark}</span>${name}${subject ? `<span class="bias-subject">${esc(subject)}</span>` : ""}</span>`;
+}
+function directionSummary(title,kinds,note="") {
+  if (!kinds.length) return "";
+  const counts = {bull:0,bear:0,flat:0,mixed:0,none:0};
+  for (const kind of kinds) counts[Object.hasOwn(counts,kind) ? kind : "none"]++;
+  const segments = Object.entries(counts).filter(([,n])=>n);
+  const labels = segments.map(([k,n])=>`<span class="bias-count" data-direction="${k}"><span aria-hidden="true">${directionNames[k][0]}</span> ${n} ${directionNames[k][1]}</span>`).join("");
+  const bar = segments.map(([k,n])=>`<span data-direction="${k}" style="flex:${n}"></span>`).join("");
+  return `<div class="direction-summary"><div class="bias-line"><strong>${esc(title)}</strong>${labels}
+    <span class="bias-meter" aria-hidden="true">${bar}</span></div>${note ? `<div class="bias-note">${esc(note)}</div>` : ""}</div>`;
+}
+function moveKind(value) {
+  // Match the two decimals shown in the terminal, including tiny live ticks.
+  if (!Number.isFinite(value)) return "none";
+  return Math.abs(value)<.005 ? "flat" : value>0 ? "bull" : "bear";
+}
+function quoteKind(q) {
+  if (!q || q.cached || !(q.price>0) || !Number.isFinite(q.price) ||
+      !Number.isFinite(Date.parse(q.as_of)) || Date.parse(q.as_of)>Date.now()+30000) return "none";
+  return moveKind(q.change_pct);
+}
+function quoteBadge(q) {
+  const kind=quoteKind(q);
+  const basis = q?.symbol==="^TNX" ? "Yield" : q?.symbol==="^VIX" ? "VIX" : "";
+  const period=q ? quotePeriod(q) : "";
+  const reason=kind==="none" ? "Missing or cached quote. Direction unavailable." :
+    `${q.label} · ${period} · ${sgt(q.as_of)}. Direction follows the displayed change.${q.symbol==="^TNX" ? " This is the yield, not the bond price." : q.symbol==="^VIX" ? " This measures volatility, not equity direction." : ""}`;
+  return directionBadge(kind,reason,kind==="none" ? "" : basis);
+}
+function quoteBiasHTML(q) {
+  if (!q) return directionBadge("none","No matching underlying quote.");
+  return `<span class="quote-bias" data-context-symbol="${esc(q.symbol)}">${quoteBiasContent(q)}</span>`;
+}
+function quoteBiasContent(q) {
+  return `${quoteBadge(q)} <span class="bias-instrument">${esc(labelFor(q))}</span> ${pct(q.change_pct)} <small>${esc(quotePeriod(q))} · ${quoteTime(q)}</small>`;
+}
+function sentimentMarkets() {
+  const tracked = ["BTC-USD","GC=F","CL=F"].map(quote).filter(Boolean);
+  if (!tracked.length) return "";
+  return `<section class="sentiment-context"><strong>Market moves</strong><div>${tracked.map(quoteBiasHTML).join("")}</div></section>`;
+}
+function quoteSummary() {
+  const overview=view==="TOPNEWS", all=view==="INOV";
+  const list=all ? DATA.quotes : watching();
+  const title=all ? "Market moves" : "Watchlist moves";
+  const note=overview ? "Direction follows each instrument’s displayed change. Periods can differ." :
+    "Bullish means up and bearish means down over the period shown. For FX, read the first currency against the second. VIX and yield refer to their own levels.";
+  return directionSummary(title,list.map(quoteKind),note);
+}
+function quoteSummaryPanel() {
+  return `<div data-quote-summary>${quoteSummary()}</div>`;
+}
 
 function externalLink(rawUrl, label) {
   const text = esc(label);
@@ -113,27 +175,76 @@ function newsTime(value) {
 const headlineChecks = new Map([
   ["https://www.investing.com/news/stock-market-news/morocco-stocks-higher-at-close-of-trade-moroccan-all-shares-up-035-5104099",
     ["2026-12-25 15:10:03", "up 0.35%", "Casablanca Stock Exchange", "reports a 0.23% decline to 16,147.27 on 25 Dec.",
-      "https://www.casablanca-bourse.com/sites/default/files/bulletins/2026-12/fr/BCFR_20261225.pdf"]],
+      "https://www.casablanca-bourse.com/sites/default/files/bulletins/2026-12/fr/BCFR_20261225.pdf", "bear"]],
   ["https://www.investing.com/news/stock-market-news/japan-stocks-lower-at-close-of-trade-nikkei-225-down-059-5104070",
     ["2026-12-25 07:05:04", "down 0.59%", "Nikkei", "reports a 0.61% decline to 60,245.04 on 25 Dec.",
-      "https://indexes.nikkei.co.jp/en/nkave/archives/summary?dt=12252026&idx=nk225"]],
+      "https://indexes.nikkei.co.jp/en/nkave/archives/summary?dt=12252026&idx=nk225", "bear"]],
   ["https://www.investing.com/news/stock-market-news/russia-stocks-higher-at-close-of-trade-moex-russia-index-up-108-5104120",
     ["2026-12-25 21:20:03", "up 1.08%", "PRIME", "reports +1.06% for the 25 Dec regular session. The headline’s session is unclear.",
-      "https://1prime.ru/20261225/rynok-876394078.html"]]
+      "https://1prime.ru/20261225/rynok-876394078.html", "bull"]]
 ]);
-function headlineNote(story) {
+function checkedHeadline(story) {
   const check = headlineChecks.get(story.link);
+  return check && story.published === check[0] && story.title?.endsWith(check[1]) ? check : null;
+}
+function headlineNote(story) {
+  const check = checkedHeadline(story);
   if (!check) return "";
-  const [stamp, claim, publisher, detail, url] = check;
-  if (story.published !== stamp || !story.title.includes(claim)) return "";
+  const [, , publisher, detail, url] = check;
   return `<small class="news-note">${externalLink(url,publisher)} ${detail}</small>`;
 }
 
+// Match a single named subject followed directly by an observed move.
+// The country/index pairs are one common closing-bell headline template.
+const closingIndices = new Map([
+  ["Japan","Nikkei 225"], ["Russia","MOEX Russia Index"], ["Morocco","Moroccan All Shares"],
+  ["Israel","TA 35"], ["Turkey","BIST 100"], ["Germany","DAX"], ["France","CAC 40"],
+  ["UK","FTSE 100"], ["Australia","S&P/ASX 200"], ["South Korea","KOSPI"],
+  ["United States","Dow Jones Industrial Average"], ["Spain","IBEX 35"], ["Italy","FTSE MIB"]
+]);
+const mediaAsset = String.raw`(?:S&P 500|Dow Jones(?: Industrial Average)?|Dow|Nasdaq(?: Composite|[- ]100)?|Nikkei 225|Hang Seng(?: Index)?|DAX(?: 40)?|CAC 40|FTSE 100|KOSPI|Straits Times Index|Bitcoin|BTC|Ethereum|Ether|ETH|(?:WTI |Brent )?(?:crude )?oil|gold|silver|copper|(?:U\.?S\.? )?dollar(?: index)?|DXY|Japanese yen|Chinese yuan|euro|sterling|EUR/USD|GBP/USD|USD/JPY|USD/SGD|AUD/USD|(?:Apple|Nvidia|Tesla|Amazon|Microsoft|Meta|Alphabet) (?:shares|stock)|SPY|GLD|QQQ|IWM|AAPL|TSLA|NVDA)`;
+const mediaSubject = new RegExp(`^((?:spot )?${mediaAsset}(?: prices?| futures)?) (.+)$`,"i");
+const otherAsset = new RegExp(String.raw`\b${mediaAsset}\b`,"i");
+const moveVerbs = /^(?:up|higher|rises?|rose|rally|rallies|rallied|gain(?:s|ed)?|jump(?:s|ed)?|climb(?:s|ed)?|surg(?:e|es|ed)|soar(?:s|ed)?|strengthen(?:s|ed)|firm(?:s|ed)|advance[sd]?)$/i;
+const fallVerbs = /^(?:down|lower|falls?|fell|slips?|slipped|drop(?:s|ped)?|decline[sd]?|slides?|slid|sinks?|sank|plunge[sd]?|weaken(?:s|ed)|ease[sd]|tumble[sd]?)$/i;
+const noMediaSignal = {kind:"none"};
+function headlineDirection(story) {
+  const title = String(story.title ?? story.text ?? "").trim().replace(/\s+https?:\/\/\S+$/i,"")
+    .replace(/\s+/g," ").replace(/\.$/,"");
+  if (!title || title.length>240 || /[?!]|\b(?:could|may|might|will|would|should|if|not|no|never|denies|fails?|failed|despite|forecast\w*|expect(?:s|ing)?|predict\w*|outlook|target|reportedly|likely|set to)\b/i.test(title)) return noMediaSignal;
+  const close = /^(.+?) stocks (higher|lower) at close of trade; (.+?) (up|down) (\d+(?:\.\d+)?)%$/.exec(title);
+  if (close) {
+    const [,country,market,subject,side,magnitude] = close;
+    if (closingIndices.get(country)!==subject || (market==="higher")!==(side==="up") || !Number(magnitude)) return noMediaSignal;
+    const check = checkedHeadline(story);
+    if (check) return {kind:check[5],subject:subject+" · regular close",reason:check[2]+" "+check[3]};
+    return {kind:side==="up" ? "bull":"bear",subject,reason:"Publisher-reported close"};
+  }
+  const match = mediaSubject.exec(title);
+  if (!match) return noMediaSignal;
+  const [,subject,rest] = match;
+  const move = /^(?:(?:is|was|closes?|closed|ends?|ended|finishes|finished) )?([a-z]+)(?: (?:by |more than |nearly |over )?(\d+(?:\.\d+)?)(?:%| points?))?(?: (?:to|past) \$?[\d,]+(?:\.\d+)?)?(?: (?:as|after|amid|on|following) (.+))?$/i.exec(rest);
+  if (!move) return noMediaSignal;
+  const [,verb,size,context] = move;
+  if ((size && !Number(size)) || (context && (otherAsset.test(context) ||
+    /[,;:—]|\b(?:and|but|while|shares|stocks|yen|yuan|gains?|losses?)\b/i.test(context) ||
+    context.split(/\W+/).some(word=>moveVerbs.test(word) || fallVerbs.test(word))))) return noMediaSignal;
+  const kind = moveVerbs.test(verb) ? "bull" : fallVerbs.test(verb) ? "bear" : "none";
+  if (kind==="none" || /^up to\b/i.test(rest) || (!size && /^(?:gold|silver|copper|oil|spy|meta|dow)$/i.test(subject))) return noMediaSignal;
+  return {kind,subject,reason:"Reported price move in the text"};
+}
+
+function mediaBadge(signal) {
+  return signal.kind==="none" ? "" : directionBadge(signal.kind,signal.reason,signal.subject);
+}
 function newsList(items) {
   if (!items.length) return '<p class="empty">No matching headlines.</p>';
-  return '<ul class="news stories">' + items.map(n =>
+  const moves = items.map(headlineDirection);
+  const summary = view==="NEWS" ? directionSummary("Reported moves",moves.map(s=>s.kind),
+    "Labels describe one named market’s reported move. Checked closes take priority. Unlabelled headlines have no clear signal.") : "";
+  return summary + '<ul class="news stories">' + items.map((n,i) =>
     `<li><div class="src">${esc(n.source)} <span>·</span> ${newsTime(n.published)} ${n.cached ? " · Cached" : ""}</div>
-      ${externalLink(n.link,n.title)}${icon("external")}${headlineNote(n)}</li>`).join("") + "</ul>";
+      ${mediaBadge(moves[i])} ${externalLink(n.link,n.title)}${icon("external")}${headlineNote(n)}</li>`).join("") + "</ul>";
 }
 const storyTopic = n => ["CNBC","MarketWatch","Investing.com","Investing.com FX"].includes(n.source)
   ? headlineCategory(n.title) : n.category;
@@ -155,10 +266,21 @@ function viewNews() {
 function chartPoints(q,months) {
   return months ? recentHistory(q.history,months) : livePoints(q);
 }
+function windowMove(history) {
+  return history.length>1 && history[0][1]>0 && history.at(-1)[1]>0
+    ? (history.at(-1)[1]/history[0][1]-1)*100 : null;
+}
 function chartReturn(history,months,q) {
-  if (!months) return `${history.length} observation${history.length===1 ? "" : "s"} · SGT`;
-  const ret = history.length > 1 && history[0][1] ? (history.at(-1)[1]/history[0][1]-1)*100 : null;
-  return `${ranges.find(r=>r[0]===months)[1]} ${q?.symbol==="^TNX" ? "yield change" : "price return"} ${pct(ret)}`;
+  const ret = windowMove(history);
+  const label = q?.symbol==="^TNX" ? "yield change" : "price return";
+  const range = months ? ranges.find(r=>r[0]===months)[1] : "Live";
+  const gap = months ? (q.history_gaps||[]).some(d=>history.length && d>=history[0][0])
+    : history.some(([t],i)=>i && t-history[i-1][0]>90000);
+  const kind = gap || q.cached ? "none" : moveKind(ret);
+  const note = q.cached ? "Cached history" : gap ? "Gap in observations" : kind==="none"
+    ? "Waiting for two prices" : "First to last price in the selected window";
+  const size = months ? "" : `<small>${history.length} observation${history.length===1 ? "" : "s"} · SGT</small>`;
+  return `${directionBadge(kind,note)} <b>${range} ${label}</b> ${pct(ret)} ${size}${kind==="none" ? `<small>${note}</small>` : ""}`;
 }
 function sessionNote(q,history) {
   if (!history.length) return "No daily series available.";
@@ -177,10 +299,11 @@ function chartPanel(q,months,compact) {
     : `<button class="text-link" data-${hiddenSymbols.has(q.symbol) ? "add" : "remove"}="${esc(q.symbol)}">${icon("list")}${hiddenSymbols.has(q.symbol) ? "Add to watchlist" : "Remove from watchlist"}</button>`;
   return `<section data-quote="${esc(q.symbol)}" class="panel quote-panel ${compact ? "compact" : "full"}">
     <div class="section-head"><div class="instrument">${ticker}<span class="symbol">${esc(q.symbol)}</span></div>${action}</div>
-    <div class="chart-head"><div class="current"><strong data-price>${price(q)}</strong> <span data-change>${pct(q.change_pct)}</span> <small data-period>${quotePeriod(q)}</small></div>
+    <div class="chart-head"><div class="current"><strong data-price>${price(q)}</strong> <span data-change>${pct(q.change_pct)}</span> <small data-period>${quotePeriod(q)}</small><span data-quote-bias>${quoteBadge(q)}</span></div>
       ${chips(ranges,months,"range")}</div>
+    <div class="chart-bias" data-return>${chartReturn(history,months,q)}</div>
     <canvas class="chart" id="main-chart"></canvas>
-    <div class="chart-foot"><span>${q.symbol==="^TNX" ? "Yield" : q.symbol.startsWith("^") ? "Points" : esc(q.currency)} · <span data-time>${quoteTime(q)}</span></span><span data-return>${chartReturn(history,months,q)}</span></div>
+    <div class="chart-foot"><span>${q.symbol==="^TNX" ? "Yield" : q.symbol.startsWith("^") ? "Points" : esc(q.currency)} · <span data-time>${quoteTime(q)}</span></span></div>
     ${months ? `<div class="history-note">${sessionNote(q,history)}</div>` : ""}
     ${compact ? "" : `<p class="muted">${months ? (q.symbol==="^TNX" ? "Relative change in yield, shown in percent." : "Returns compare the first and last daily values and exclude dividend reinvestment. The latest daily bar may still be forming. The quoted session change can use a different baseline.") : "Up to 15 minutes of observations from this tab, sampled once per second when available. Gaps over 90 seconds break the line."} Prices may be delayed. Use the arrow keys or move across the chart to inspect values.</p>
       ${chips(DATA.quotes.map(s=>s.symbol),q.symbol,"chart")}`}
@@ -191,6 +314,10 @@ function viewCht() {
   return chartPanel(quote(chartSymbol) || DATA.quotes[0],chartMonths,false);
 }
 
+function previewBias(event) {
+  const {kind,reason,subject}=releaseBias(event);
+  return kind==="none" ? "" : directionBadge(kind,reason,subject);
+}
 function calendarPreview() {
   const important = DATA.calendar.filter(e=>e.impact === "High" && Number.isFinite(Date.parse(e.date)));
   const upcoming = important.filter(e=>Date.parse(e.date)>Date.now());
@@ -198,7 +325,7 @@ function calendarPreview() {
   return `<section class="panel calendar-preview">${sectionHead("calendar","Economic calendar",more("CAL","View all"))}
     <div class="subhead">${upcoming.length ? "Upcoming" : "Recent"} · High impact per Forex Factory</div>
     ${rows.length ? rows.map(e=>`<button data-view="CAL" class="event">
-      <span class="event-code">${esc(e.country)}</span><span>${esc(releaseTitle(e))}<small>${sgt(e.date)}</small></span>
+      <span class="event-code">${esc(e.country)}</span><span>${esc(releaseTitle(e))}<small>${sgt(e.date)}</small>${previewBias(e)}</span>
       <span class="result">${upcoming.length ? countdown(e) : hasValue(e.actual) ? esc(e.actual) : countdown(e)}</span>
     </button>`).join("") : '<p class="empty">No high-impact events in this snapshot.</p>'}</section>`;
 }
@@ -207,10 +334,10 @@ const topMovers = () => watching().filter(q=>quotePeriod(q)==="Day" && Number.is
 function moverRow(q) {
   return `<button class="move-row" data-quote="${esc(q.symbol)}" data-chart="${esc(q.symbol)}" title="${esc(q.label)} · ${quotePeriod(q)} · ${quoteTime(q)}">
     <span>${esc(labelFor(q))}<small class="session-label" data-session>${esc(sgt(q.as_of).split(",")[0])} SGT</small></span><canvas class="spark" data-spark="${esc(q.symbol)}"></canvas>
-    <span data-price>${price(q)}</span><span data-change>${pct(q.change_pct)}</span></button>`;
+    <span data-price>${price(q)}</span><span class="mover-bias"><span data-change>${pct(q.change_pct)}</span><span data-quote-bias>${quoteBadge(q)}</span></span></button>`;
 }
 function viewTopnews() {
-  return `<div class="dashboard">
+  return `${quoteSummaryPanel()}<div class="dashboard">
     ${chartPanel(quote(overviewSymbol) || DATA.quotes[0],overviewMonths,true)}
     <section class="panel movers">${sectionHead("mover","Day movers",more("MON","Watchlist"))}
       <div class="move-row subhead"><span>Instrument</span><span>3M trend</span><span>Last</span><span>Change</span></div>
@@ -226,7 +353,7 @@ function viewTopnews() {
 
 function quoteTable(quotes, editable=false) {
   const rows = quotes.map(q => `<tr data-quote="${esc(q.symbol)}"><td><button class="instrument-link" data-chart="${esc(q.symbol)}">
-    ${esc(q.label)}<small>${esc(q.symbol)}</small></button></td>
+    ${esc(q.label)}<small>${esc(q.symbol)}</small></button><span data-quote-bias>${quoteBadge(q)}</span></td>
     <td data-price>${price(q)}</td><td><span data-change>${pct(q.change_pct)}</span><small data-period>${quotePeriod(q)}</small></td>
     ${editable ? `<td class="trend"><canvas class="spark" data-spark="${esc(q.symbol)}"></canvas></td>` : ""}
     <td class="muted" data-time>${quoteTime(q)}</td>
@@ -241,7 +368,8 @@ function viewMon() {
   const available = DATA.quotes.filter(q=>hiddenSymbols.has(q.symbol));
   return `<section class="panel watch">${sectionHead("list",`Watchlist <small>${list.length}</small>`,
     chips([["default","Default"],["movers","Moves by period"],["name","A–Z"]], watchOrder,"order"))}
-    <p class="muted">${savedLocally ? "Changes are saved in this browser." : "Storage unavailable. Changes last for this visit."} Select an instrument to open its chart. Moves are ranked within each period. Session dates can vary by market. Day shows the provider’s session change, which may differ from consecutive chart values.</p>
+    ${quoteSummaryPanel()}
+    <p class="muted">${savedLocally ? "Changes are saved in this browser." : "Storage unavailable. Changes last for this visit."} Select an instrument to open its chart. Moves are ranked within each period. Day shows the provider’s session change, which may differ from consecutive chart values.</p>
     ${available.length ? `<div class="chips add-list"><button class="text-link" data-restore>Restore all</button>
       ${available.map(q=>`<button data-add="${esc(q.symbol)}">+ ${esc(q.symbol)}</button>`).join("")}</div>` : ""}
     ${list.length ? quoteTable(list,true) : '<p class="empty">Your watchlist is empty. Add an instrument above.</p>'}</section>`;
@@ -256,10 +384,50 @@ function viewInov() {
   ];
   const known = new Set(groups.flatMap(g=>g[1]));
   groups.push(["Equities & ETFs",DATA.quotes.filter(q=>!known.has(q.symbol)).map(q=>q.symbol)]);
-  return `<div class="grid">${groups.map(([name,syms])=>`<section class="panel"><h2>${name}</h2>
+  return `${quoteSummaryPanel()}<div class="grid">${groups.map(([name,syms])=>`<section class="panel"><h2>${name}</h2>
     ${quoteTable(syms.map(quote).filter(Boolean))}</section>`).join("")}</div>`;
 }
 const compactNumber = n => Number.isFinite(n) ? n.toLocaleString("en-SG",{maximumFractionDigits:4}) : "—";
+// An outcome price describes the named side of a contract. A fixed strike
+// may already be behind the price, and a futures proxy may settle differently.
+function contractDirection(m,provider) {
+  const poly = provider==="polymarket";
+  const bid = poly ? m.bid : m.yes_bid, ask = poly ? m.ask : m.yes_ask;
+  const pct = m.probability_pct;
+  if (m.cached || m.flags?.length) return noMediaSignal;
+  if (![bid,ask,pct,m.volume_24h].every(Number.isFinite) || !(0<bid && bid<ask && ask<1) ||
+      ask-bid>=.10-1e-9 || m.volume_24h<10) return {kind:"none",text:"No signal · check liquidity"};
+  // Only infer a preference when both sides and the displayed price agree.
+  if (pct===50 || pct<bid*100-.00005 || pct>ask*100+.00005 || (bid<=.5 && ask>=.5)) return noMediaSignal;
+  const first = poly ? String(m.outcome).toLowerCase() : "yes";
+  const favored = pct>50;
+  const question = String(poly ? m.market : m.title).trim().replace(/\s+/g," ").replace(/\?$/,"");
+  if (question.length>180) return noMediaSignal;
+  const core = question.replace(/ (?:on |by |in |at |before |[-–—] |(?=[a-z]))(?:[0-9,.:() /–—-]|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|am|pm|at|e[ds]?t|utc)+$/i,"");
+  const match = /^(?:will (?:the )?)?(Bitcoin|BTC|Ether(?:eum)?|ETH|S&P 500|Nasdaq[- ]100|WTI crude oil|Brent crude oil|gold|silver|SPY|QQQ|AAPL|NVDA|TSLA)(?: (?:close |settlement )?price)? (.+)$/i.exec(core);
+  if (!match) return noMediaSignal;
+  const [,subject,terms] = match;
+  const tilt = up=>({kind:up ? "bull":"bear",subject,reason:"Contract prices favor the named move"});
+  if (/^up or down$/i.test(terms) && ["up","down"].includes(first)) return tilt((first==="up")===favored);
+  if (!["yes","no"].includes(first)) return noMediaSignal;
+  const yes = (first==="yes")===favored;
+  const relative = /^(?:finish|settle|close) (higher|lower|up|down)(?: than (?:its |the )?(?:previous close|prior close|opening price))?$/i.exec(terms);
+  if (relative && yes) return tilt(/^(higher|up)$/i.test(relative[1]));
+  const change = /^(rise|gain|fall|drop) (?:by )?(?:at least |more than |over )?(\d+(?:\.\d+)?)%$/i.exec(terms);
+  if (change && yes && Number(change[2])>0) return tilt(/^(rise|gain)$/i.test(change[1]));
+  const threshold = /^(?:(?:be|close|settle|finish) )?(above|below|reach|hit|dip to) (\$?[\d,]+(?:\.\d+)?)(?: USD(?:\/bbl|\/t\.oz)?)?$/i.exec(terms);
+  if (!threshold || !(Number(threshold[2].replace(/[$,]/g,""))>0)) return noMediaSignal;
+  const side = threshold[1].toLowerCase(), level = threshold[2];
+  if (side==="above" || side==="below") {
+    if (!yes && /\b(?:by|before|in)\b/i.test(question)) return noMediaSignal;
+    const favoredSide = yes ? side : side==="above" ? "at or below" : "at or above";
+    return {kind:"none",text:`Favors ${favoredSide} ${level}`};
+  }
+  return {kind:"none",text:yes ? "Favors reaching the level" : "Favors no touch"};
+}
+function contractLabel(signal) {
+  return signal.text ? `<small>${esc(signal.text)}</small>` : mediaBadge(signal);
+}
 function closingTime(value) {
   if (!value || !Number.isFinite(Date.parse(value))) return "—";
   return new Date(value).toLocaleString("en-GB",{timeZone:"Asia/Singapore",day:"numeric",month:"short",
@@ -277,22 +445,30 @@ function viewSent() {
     const time = m.provider_updated ? `<small>Updated ${sgt(m.provider_updated)}</small>` : "";
     return `${compactNumber(m.probability_pct)}%${detail}${time}`;
   }
-  const poly = (s.polymarket || []).filter(m=>visible(m.end_date)).map(m =>
+  const openPoly = (s.polymarket || []).filter(m=>visible(m.end_date));
+  const openKalshi = (s.kalshi || []).filter(m=>visible(m.close_time));
+  const polySignals = openPoly.map(m=>contractDirection(m,"polymarket"));
+  const kalshiSignals = openKalshi.map(m=>contractDirection(m,"kalshi"));
+  const poly = openPoly.map((m,i) =>
     `<tr data-until="${esc(m.end_date)}"><td>${externalLink(m.url,m.market)}
-       <small>${esc(m.outcome)} · #${esc(m.market_id)}</small>${flags(m)}</td>
+       <small>${esc(m.outcome)} · #${esc(m.market_id)}</small>${contractLabel(polySignals[i])}${flags(m)}</td>
      <td>${outcomePrice(m)}</td><td>${compactNumber(m.bid)} / ${compactNumber(m.ask)}</td>
      <td>${compactNumber(m.volume_24h)}</td><td>${compactNumber(m.event_volume_24h)}</td>
      <td>${closingTime(m.end_date)}</td></tr>`).join("");
-  const kalshi = (s.kalshi || []).filter(m=>visible(m.close_time)).map(m =>
+  const kalshi = openKalshi.map((m,i) =>
     `<tr data-until="${esc(m.close_time)}"><td>${externalLink(m.url,m.title)}
-       <small>${esc(m.ticker)} · ${esc(m.subtitle)}</small>${flags(m)}</td>
+       <small>${esc(m.ticker)} · ${esc(m.subtitle)}</small>${contractLabel(kalshiSignals[i])}${flags(m)}</td>
      <td>${compactNumber(m.probability_pct)}%</td><td>${compactNumber(m.yes_bid)} / ${compactNumber(m.yes_ask)}</td>
      <td>${compactNumber(m.volume_24h)}</td><td>${closingTime(m.close_time)}</td></tr>`).join("");
   const x = s.x || {};
-  const xPosts = (x.posts || []).map(post =>
-    `<li>${externalLink(post.link, post.text)}
+  const postMoves = (x.posts || []).map(headlineDirection);
+  const xPosts = (x.posts || []).map((post,i) =>
+    `<li>${mediaBadge(postMoves[i])} ${externalLink(post.link, post.text)}
      <div class="src">${esc(post.label)} (@${esc(post.account)}) · ${sgt(post.published)}</div></li>`).join("");
   return `<div class="panel"><h2>Prediction markets &amp; public posts</h2>
+    ${sentimentMarkets()}
+    ${directionSummary("Contract-implied direction",[...polySignals,...kalshiSignals].map(a=>a.kind),
+      "A label requires an explicit up or down outcome and quotes on one side of 50¢. A favored level can already be met. Fixed levels, ranges and unrelated events count as no signal.")}
     <p class="muted">Snapshot checked ${sgt(DATA.meta.sources.sentiment.updated_at)}. Percentages represent contract prices on a $1 scale. They can diverge from the odds of an event. Bid and ask are in dollars. Quotes can move or settle between checks.</p></div>
   <div class="panel"><h3>Polymarket · Selected outcomes</h3>
     <p class="muted">First outcome of the most traded eligible contract per event, sampled from the top 40 events by 24h volume. Only open, two-sided markets with a future end time qualify. End times are scheduled.</p>
@@ -302,6 +478,8 @@ function viewSent() {
     <p class="muted">Up to three two-sided YES quotes per series, ranked by 24h contract volume. The midpoint can differ from an executable price. Links open the series.</p>
     <table class="contracts"><thead><tr><th>Contract</th><th>YES midpoint</th><th>Bid / ask</th><th>Contracts · 24h</th><th>Closes · SGT</th></tr></thead><tbody>${kalshi || '<tr><td colspan="5">No eligible quotes available.</td></tr>'}</tbody></table></div>
   <div class="panel"><h3>Public posts · X</h3>
+    ${directionSummary("Reported moves in posts",postMoves.map(a=>a.kind),
+      "Labels require one named market and a reported move. Unlabelled posts have no clear signal.")}
     <p class="muted">Unofficial RSS mirrors · Claims and authorship are unverified. ${x.status === "ok" ? "" : "Current feed unavailable. Any posts shown are cached."}</p>
     ${xPosts ? `<ul class="news">${xPosts}</ul>` : ""}</div>`;
 }
@@ -309,6 +487,21 @@ function viewSent() {
 function viewCot() {
   const rowsAll = DATA.cot || [];
   const groups = ["All", ...new Set(rowsAll.map((r) => r.group))];
+  if (!groups.includes(cotGroup)) cotGroup = "All";
+  const markets = rowsAll.filter(r => cotGroup === "All" || r.group === cotGroup);
+  const positioning = ({spec_net:net}) => !Number.isFinite(net) ? "none" :
+    net > 0 ? "bull" : net < 0 ? "bear" : "flat";
+  function positionShift(net, change) {
+    if (!Number.isFinite(net)) return "Net unavailable";
+    const side = net > 0 ? "long" : net < 0 ? "short" : "flat";
+    if (!Number.isFinite(change)) return net === 0 ? "Flat" : "Net " + side;
+    if (change === 0) return "Unchanged";
+    if (net === 0) return "Now flat";
+    const prior = net - change;
+    if (prior === 0) return "Now net " + side;
+    if (Math.sign(prior) !== Math.sign(net)) return "Switched to net " + side;
+    return "Net " + side + (Math.abs(net) < Math.abs(prior) ? " narrowed" : " grew");
+  }
   function indexLabel(value) {
     if (!Number.isFinite(value)) return "—";
     if (value === 0 || value === 100) return String(value);
@@ -318,7 +511,7 @@ function viewCot() {
   }
   const comparison = (change,date) => date
     ? `${signed(change)}<br><small>vs ${esc(date)}</small>` : "—";
-  const rows = rowsAll.filter((r) => cotGroup === "All" || r.group === cotGroup)
+  const rows = markets
     .map((r) => {
       const pctOi = r.spec_net_pct_oi;
       const width = Math.min(50, Math.abs(pctOi) / 2);
@@ -329,9 +522,14 @@ function viewCot() {
       const current = Object.hasOwn(r,"previous_report_date");
       const prior = current ? r.previous_report_date : r.history?.at(-2)?.[0];
       const delta = current ? r.spec_change_since_prior : r.spec_change_wow;
+      const reason = Number.isFinite(r.spec_net)
+        ? `Non-commercial longs minus shorts as of ${r.report_date}`
+        : "Non-commercial position unavailable";
+      const badge = directionBadge(positioning(r), reason);
       const index = r.history_complete ? indexLabel(r.cot_index) : "—";
       const market = [r.contract_market,r.contract_code].filter(Boolean).join(" · ");
-      return `<tr><td title="${esc(market)}">${esc(r.name)}<br><small>${esc(r.group)} · ${esc(r.report_date)}${r.cached ? " · Cached" : ""}</small></td>
+      return `<tr><td title="${esc(market)}">${esc(r.name)}<br><small>${esc(r.group)} · <span class="cot-date">${esc(r.report_date)}${r.cached ? " · Cached" : ""}</span></small></td>
+        <td>${badge}<br><small>${positionShift(r.spec_net,delta)}</small></td>
         <td>${signed(r.spec_net)}</td><td>${Number.isFinite(pctOi) ? fmt(pctOi, 1) + "%" : "—"}${bar}</td>
         <td>${comparison(delta,prior)}</td><td>${comparison(r.spec_change_wow,r.week_ago_date)}</td>
         <td>${index}</td>
@@ -342,9 +540,10 @@ function viewCot() {
     <p class="muted">CFTC Legacy Futures Only · Positions in contracts as of each report date. Report dates can be more or less than seven days apart.</p>
     <div class="chips">${groups.map((g) =>
       `<button data-cotgroup="${esc(g)}" aria-pressed="${cotGroup === g}">${esc(g)}</button>`).join("")}</div>
-    <table><tr><th>Market</th><th>Spec net</th><th>% of OI</th><th>Since prior report</th><th>7-day change</th>
+    ${directionSummary("Spec positioning", markets.map(positioning), "Bullish means net long, bearish means net short and neutral means flat. The note below each label compares with the previous report. These positions do not predict prices.")}
+    <table><tr><th>Market</th><th>Spec positioning</th><th>Spec net</th><th>% of OI</th><th>Since prior report</th><th>7-day change</th>
     <th>1Y COT index</th><th>Commercial net</th><th>Open interest</th><th>1Y spec net</th></tr>
-    ${rows || '<tr><td colspan="9">No COT data in latest refresh.</td></tr>'}</table>
+    ${rows || '<tr><td colspan="10">No COT data in latest refresh.</td></tr>'}</table>
     <details><summary>How to read this</summary>
     <p>Spec net is non-commercial longs minus shorts. Commercial net uses the same calculation for commercial traders. Positive values mean net long, negative values mean net short. The percentage divides spec net by total open interest (OI).</p>
     <p>Both changes compare spec net with the date shown. The seven-day column needs a report exactly seven calendar days earlier. A dash means the comparison or value is unavailable.</p>
@@ -358,6 +557,11 @@ function viewOpt() {
   const m = opt.market || {};
   const chains = opt.chains || {};
   const chain = chains[optSymbol] || chains.SPY || Object.values(chains)[0];
+  // The chain's delayed spot, open interest and gamma contain no reference
+  // price for a session return. Use only a quote for this exact underlying.
+  const symbol = chain?.symbol === "SPX" ? "^GSPC" : chain?.symbol;
+  const underlying = symbol && (DATA.quotes || []).find(q => q.symbol === symbol);
+  const priceMove = chain ? `<p><b>${esc(chain.symbol)} underlying price</b> ${quoteBiasHTML(underlying)}</p>` : "";
   const pcr = m.pcr_latest || {};
   const pcrCards = [["Total", pcr.total], ["Index", pcr.index], ["Equity", pcr.equity],
     ["ETP", pcr.etp], ["SPX family", pcr.spx], ["VIX", pcr.vix]]
@@ -396,6 +600,7 @@ function viewOpt() {
        <td>${percent(u.iv)}</td></tr>`).join("");
     const skew = chain.skew;
     chainHtml = `
+    ${priceMove}
     <div class="kv">
       <span><b>${esc(chain.symbol)} spot (delayed)</b>${fmt(chain.spot)}</span>
       <span><b>IV30</b>${percent(chain.iv30)}</span>
@@ -424,6 +629,8 @@ function viewOpt() {
     ${unusual || '<tr><td colspan="6">None flagged in the delayed chain.</td></tr>'}</table>`;
   }
   return `<div class="panel"><h2>Options · Cboe</h2>
+    ${priceMove}
+    <p class="muted">The price move uses the underlying quote, which can update separately from the delayed chain. Put/call activity and modelled gamma exposure alone cannot establish direction.</p>
     <p class="muted">${chain ? `<a href="#chain" id="jump-chain">Jump to the ${esc(optSymbol)} options chain</a> or choose another symbol below. ` : ""}Quotes are delayed. Open interest (OI) updates separately from traded volume.</p>
     <details><summary>How to read these numbers</summary>
       <p><b>Calls and puts.</b> At expiry a standard call has intrinsic value above its strike and a put below it. Profit for a buyer also depends on the premium paid and costs.</p>
@@ -454,6 +661,60 @@ function viewOpt() {
 const hasValue = value => value !== null && value !== undefined && value !== "";
 const singaporeDay = new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Singapore"});
 const daySG = date => singaporeDay.format(new Date(date));
+
+// Only classify releases with a defined comparison and unit. In particular,
+// GDP price indices, inflation and rate decisions have no directional rule.
+const surpriseRules = [
+  [/^(?:(?:Advance|Flash|Prelim|Final|Revised|Core) )?(?:GDP|Retail Sales|Business Investment|Durable Goods Orders|Industrial Production|Manufacturing Production|Personal Income|Personal Spending|Housing Starts) (?:m\/m|q\/q|y\/y)$/i, "%", 1],
+  [/^(?:(?:Flash|Final|Prelim) )?(?:Manufacturing PMI|Services PMI|Composite PMI|ISM Manufacturing PMI|ISM Services PMI|CBI Realized Sales|(?:CB )?Consumer Confidence|Richmond Manufacturing Index)$/i, "index", 1],
+  [/^(?:(?:ADP Weekly|ADP Non-Farm|Non-Farm|Full-Time) )?Employment Change$|^Non[- ]?farm Payrolls$/i, "count", 1],
+  [/^(?:New Home Sales|Existing Home Sales|Housing Starts|Building Permits|JOLTS Job Openings)$/i, "count", 1],
+  [/^(?:Unemployment Rate|Jobless Rate)$/i, "%", -1],
+  [/^(?:Unemployment Claims|Initial Jobless Claims|Continuing Jobless Claims|Claimant Count Change)$/i, "count", -1],
+  [/^Crude Oil Inventories$/i, "count", -1, "Crude oil"],
+  [/^Natural Gas Storage$/i, "count", -1, "Natural gas"]
+];
+
+function releaseValue(raw) {
+  if (typeof raw !== "string" && !Number.isFinite(raw)) return null;
+  const text = String(raw).trim().replace(/^−/, "-");
+  const parsed = /^([+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?)\s*([%KMB]?)$/i.exec(text);
+  if (!parsed) return null;
+  const unit = parsed[2].toUpperCase();
+  const value = Number(parsed[1].replace(/,/g,"")) * ({K:1e3,M:1e6,B:1e9}[unit] || 1);
+  return Number.isFinite(value) ? {value, unit, text} : null;
+}
+
+function releaseBias(e) {
+  const none = reason => ({kind:"none", reason, subject:""});
+  if (e.impact === "Holiday") return none("Holiday");
+  const stamp = Date.parse(e.date);
+  if (!/(?:Z|[+-]\d\d:\d\d)$/i.test(e.date) || !Number.isFinite(stamp) || stamp > Date.now())
+    return none("Release time has not been reached or confirmed.");
+  if (e.actual_cached || e.cached || /^(?:stale|failed)/i.test(DATA?.meta?.sources?.calendar?.status))
+    return none("The result is cached.");
+  const actual = releaseValue(e.actual), forecast = releaseValue(e.forecast);
+  if (!actual || !forecast) return none("A numeric result and forecast are required.");
+  const title = String(e.title).trim();
+  const rule = surpriseRules.find(([pattern])=>pattern.test(title));
+  if (!rule) return none("No directional rule for this release.");
+  const [,type,sign,commodity] = rule;
+  if (!/^(?:AUD|CAD|CHF|CNY|EUR|GBP|JPY|NZD|USD)$/.test(e.country) || (commodity && e.country !== "USD"))
+    return none("No matching market.");
+  const expected = type === "%" ? "%" : "";
+  const scaledCounts = type === "count" && /^[KMB]$/.test(actual.unit) && /^[KMB]$/.test(forecast.unit);
+  if (!scaledCounts && (actual.unit !== expected || forecast.unit !== expected))
+    return none("Incompatible units.");
+  const subject = commodity || e.country;
+  const delta = actual.value - forecast.value;
+  if (Math.abs(delta) <= Number.EPSILON * Math.max(Math.abs(actual.value), Math.abs(forecast.value)))
+    return {kind:"flat", reason:title + " matched the forecast of " + forecast.text + ".", subject};
+  const basis = commodity ? "A larger draw or smaller build tends to favor the commodity." :
+    sign < 0 ? "Lower joblessness tends to favor the currency." : "Stronger activity or hiring tends to favor the currency.";
+  const reason = title + " came in " + (delta > 0 ? "above" : "below") + " forecast (" +
+    actual.text + " vs " + forecast.text + "). " + basis;
+  return {kind:delta * sign > 0 ? "bull" : "bear", reason, subject};
+}
 
 // Keep upstream titles intact for matching. U.S. and UK GDP use different
 // conventions even though both calendars abbreviate the period as q/q.
@@ -523,8 +784,9 @@ function viewCal() {
       e.impact === "Holiday" ? daySG(e.date) > today : Date.parse(e.date) > Date.now())));
   filtered.sort((a,b)=>daySG(a.date).localeCompare(daySG(b.date)) ||
     Number(b.impact === "Holiday") - Number(a.impact === "Holiday") || Date.parse(a.date) - Date.parse(b.date));
+  const surprises = filtered.map(releaseBias);
   let lastDay = "";
-  const rows = filtered.map(e=>{
+  const rows = filtered.map((e,i)=>{
     const day = new Date(e.date).toLocaleDateString("en-SG",
       {timeZone:"Asia/Singapore",weekday:"short",day:"2-digit",month:"short",year:"numeric"});
     const header = day !== lastDay ? `<tr class="date"><th colspan="8">${esc(day)}</th></tr>` : "";
@@ -533,9 +795,11 @@ function viewCal() {
     const clock = holiday ? "All day" : new Date(e.date).toLocaleTimeString("en-GB",
       {timeZone:"Asia/Singapore",hour:"2-digit",minute:"2-digit"});
     const released = !holiday && Date.parse(e.date) <= Date.now() && hasValue(e.actual);
+    const {kind, reason, subject} = surprises[i];
+    const badge = kind === "none" ? "" : `<br>${directionBadge(kind, reason, subject)}`;
     return header + `<tr><td>${clock}</td>
       <td>${esc(e.country)}</td><td><span class="badge impact-${esc(e.impact)}">${esc(e.impact)}</span></td>
-      <td>${esc(releaseTitle(e))}</td><td><strong>${released ? esc(e.actual) : "—"}</strong></td>
+      <td>${esc(releaseTitle(e))}${badge}</td><td><strong>${released ? esc(e.actual) : "—"}</strong></td>
       <td>${hasValue(e.forecast) ? esc(e.forecast) : "—"}</td><td>${priorReading(e)}</td>
       <td class="muted" data-countdown="${events.indexOf(e)}">${countdown(e)}</td></tr>`;
   }).join("");
@@ -545,6 +809,8 @@ function viewCal() {
     <div class="filters">${chips([["all","All dates"],["today","Today"],["upcoming","Upcoming"]],calFilter.when,"calwhen")}
     ${chips([["All","All impacts"],["High","High only"]],calFilter.impact,"calimpact")}
     <select id="currency" aria-label="Currency">${currencies.map(c=>`<option value="${esc(c)}" ${c===calFilter.currency ? "selected" : ""}>${c==="All" ? "All currencies" : esc(c)}</option>`).join("")}</select></div>
+    ${directionSummary("Surprises vs forecast", surprises.map(s=>s.kind),
+      "Rule of thumb for the selected events. Stronger activity or hiring and lower joblessness favor the currency. A larger draw or smaller build favors oil or gas. The reverse is bearish. Neutral means in line. Market reactions vary.")}
     ${rows ? `<table class="calendar"><thead><tr><th>SGT</th><th>Ccy</th><th>Impact</th><th>Event</th><th>Actual</th><th>Forecast</th><th>Previous (feed)</th><th>Status</th></tr></thead>
       <tbody>${rows}</tbody></table>` : '<p class="empty">No events match the filters in this snapshot.</p>'}
     </section>`;
@@ -556,7 +822,7 @@ const RENDER = { TOPNEWS: viewTopnews, NEWS: viewNews, MON: viewMon, CHT: viewCh
 function paintMainChart(q,months) {
   const points = chartPoints(q,months);
   drawLine($("main-chart"),points,undefined,q.label,!months,q.history_gaps);
-  if (!months) document.querySelector("[data-return]").textContent = chartReturn(points,months);
+  if (!months) document.querySelector("[data-return]").innerHTML = chartReturn(points,months,q);
 }
 function afterRender() {
   if (view === "TOPNEWS" || view === "CHT") {

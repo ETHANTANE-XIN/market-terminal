@@ -226,8 +226,8 @@ $("view").addEventListener("input",ev=>{
 });
 const names = {quotes:"Quotes",news:"News",sentiment:"Sentiment",cot:"CFTC positioning",options:"Options",calendar:"Calendar"};
 function updateFeedAlert() {
-  const sections = {TOPNEWS:["quotes","news","calendar"],NEWS:["news"],SENT:["sentiment"],
-    OPT:["options"],COT:["cot"],CAL:["calendar"]}[view] || ["quotes"];
+  const sections = {TOPNEWS:["quotes","news","calendar"],NEWS:["news"],SENT:["sentiment","quotes"],
+    OPT:["options","quotes"],COT:["cot"],CAL:["calendar"]}[view] || ["quotes"];
   const limits = {quotes:20, news:30, calendar:30, sentiment:45, options:240, cot:420};
   const warnings = [];
   for (const key of sections) {

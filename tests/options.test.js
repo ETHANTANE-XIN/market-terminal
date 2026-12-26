@@ -4,10 +4,14 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const vm = require("node:vm");
 
-function render(options) {
-  const context = vm.createContext({ options });
-  vm.runInContext(readFileSync(require.resolve("../app.js"), "utf8"), context);
-  return vm.runInContext("DATA = { options }; viewOpt()", context);
+function render(options, quotes, selected = "SPY") {
+  const target = {addEventListener(){}};
+  const context = vm.createContext({options, quotes, selected, window:target,
+    document:{...target, getElementById:()=>target}});
+  for (const file of ["app.js","live.js"]) {
+    vm.runInContext(readFileSync(require.resolve("../" + file), "utf8"), context);
+  }
+  return vm.runInContext("DATA = { options, quotes }; optSymbol = selected; viewOpt()", context);
 }
 
 test("options separate SPX settlements, timestamps, straddle mids and official changes", () => {
@@ -50,4 +54,40 @@ test("unknown years show the settlement assumption and calendar reference", () =
   assert.match(html, /assumes a 16:00 ET close/);
   assert.match(html, /13:00 ET/);
   assert.match(html, /https:\/\/www\.cboe\.com\/about\/hours\/us-options\//);
+});
+
+test("selected option context follows the exact underlying at both ends of the page", () => {
+  const chains = {
+    SPY: {symbol:"SPY", net_gex:-500, pcr_volume:2},
+    SPX: {symbol:"SPX", net_gex:500, pcr_volume:0.25}
+  };
+  const as_of = new Date().toISOString();
+  const quotes = [
+    {symbol:"SPY",label:"SPY ETF",change_pct:1.25,price:500,as_of},
+    {symbol:"^GSPC",label:"S&P 500",change_pct:-0.75,price:5500,as_of}
+  ];
+  const spx = render({chains},quotes,"SPX");
+  const spy = render({chains},quotes,"SPY");
+  assert.equal(spx.match(/SPX underlying price/g)?.length,2);
+  assert.equal(spx.match(/data-context-symbol="\^GSPC"/g)?.length,2);
+  assert.equal(spx.match(/Day · Yahoo · [^<]*SGT/g)?.length,2);
+  assert.equal(spx.match(/Bearish/g)?.length,2);
+  assert.equal(spx.match(/-0\.75%/g)?.length,2);
+  assert.doesNotMatch(spx,/Bullish/);
+  assert.equal(spy.match(/Bullish/g)?.length,2);
+  assert.equal(spy.match(/data-context-symbol="SPY"/g)?.length,2);
+  assert.match(spy,/\+1\.25%/);
+  assert.match(spy,/gamma exposure alone cannot establish direction/);
+});
+
+test("IWM never borrows a different quote or infers direction from gamma and option volume", () => {
+  const chains = {IWM:{symbol:"IWM", spot:211, net_gex:10e6, pcr_volume:3}};
+  const as_of = new Date().toISOString();
+  const html = render({chains},[{symbol:"SPY",change_pct:4,price:600,as_of}],"IWM");
+  assert.equal(html.match(/No signal/g)?.length,2);
+  assert.doesNotMatch(html,/Bullish|Bearish|Neutral|\+4\.00%/);
+  const flat = render({chains},[{symbol:"IWM",label:"IWM ETF",change_pct:0,price:211,as_of}],"IWM");
+  assert.equal(flat.match(/Neutral/g)?.length,2);
+  const cached = render({chains},[{symbol:"IWM",label:"IWM ETF",change_pct:2,price:211,as_of,cached:true}],"IWM");
+  assert.equal(cached.match(/No signal/g)?.length,2);
 });

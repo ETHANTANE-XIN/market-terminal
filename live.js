@@ -142,8 +142,19 @@ function flushTicks() {
     if (session) session.textContent = sgt(q.as_of).split(",")[0]+" SGT";
     const period = row.querySelector("[data-period]");
     if (period) period.textContent = quotePeriod(q);
+    const label = row.querySelector("[data-quote-bias]");
+    if (label) label.innerHTML = quoteBadge(q);
     if (row.matches("button,tr")) row.title = `${q.label} · ${quotePeriod(q)} · ${quoteTime(q)}`;
     if (row.matches(".quote-panel") && (view === "CHT" ? chartMonths : overviewMonths) === 0) paintMainChart(q,0);
+  }
+  for (const label of document.querySelectorAll("[data-context-symbol]")) {
+    const symbol = label.dataset.contextSymbol;
+    if (dirtyQuotes.has(symbol) && quote(symbol)) label.innerHTML = quoteBiasContent(quote(symbol));
+  }
+  const summary = document.querySelector("[data-quote-summary]");
+  if (summary) {
+    const content = quoteSummary();
+    if (summary.innerHTML !== content) summary.innerHTML = content;
   }
   dirtyQuotes.clear();
   updateDirectStatus();
