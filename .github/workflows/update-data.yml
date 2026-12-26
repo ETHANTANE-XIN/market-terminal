@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "37 * * * *"
+    - cron: "2-59/5 * * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    # Only run on free standard runners in a public repository.
+    if: github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -33,22 +34,49 @@ jobs:
         run: |
           python -m unittest discover -s tests
           node --test tests/*.test.js
+          node tests/validate_snapshot.js
 
-      # Publish code changes immediately with the checked-in snapshot.
-      - name: Fetch fresh market data
-        if: github.event_name != 'push'
-        run: python scripts/fetch_data.py
-
-      - name: Stage and validate the Pages site
+      # The live site usually has a newer snapshot than the daily Git checkpoint.
+      # Fail closed on a download or validation error, even on a code-only push.
+      - name: Validate and recover the latest published snapshot
+        id: baseline
         run: |
           mkdir _site
-          cp index.html app.js charts.js terminal.js styles.css mark.svg data.json _site/
+          cp index.html app.js charts.js terminal.js crypto.js yahoo.js updates.js live.js styles.css mark.svg _site/
+          # Keep related scripts in sync when a browser has cached an older release.
+          sed -i -E "s/([a-z]+\.(js|css))\"/\1?v=${GITHUB_SHA}\"/g" _site/index.html
           for script in _site/*.js; do node --check "$script"; done
+          curl --disable --fail --silent --show-error --retry 3 --max-time 30 \
+            --max-filesize 16777216 --output _site/data.json \
+            "https://ethantane-xin.github.io/market-terminal/data.json?run=${GITHUB_RUN_ID}"
           node tests/validate_snapshot.js _site
+          node <<'NODE'
+          const fs = require("node:fs");
+          const committed = Date.parse(require("./data.json").meta.generated_at);
+          const published = Date.parse(require("./_site/data.json").meta.generated_at);
+          if (published > committed) fs.copyFileSync("_site/data.json", "data.json");
+          if (Date.now() - committed >= 24 * 60 * 60 * 1000) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "checkpoint=true\n");
+          }
+          NODE
+
+      - name: Refresh quotes and other due sources
+        if: github.event_name == 'schedule'
+        run: python scripts/fetch_data.py --scheduled
+
+      - name: Refresh all sources manually
+        if: github.event_name == 'workflow_dispatch'
+        run: python scripts/fetch_data.py
+
+      - name: Stage and validate the Pages snapshot
+        run: |
+          cp data.json _site/
+          node -e 'console.log(JSON.stringify({generated_at: require("./data.json").meta.generated_at}))' > _site/version.json
+          node tests/validate_snapshot.js _site --require-version
 
       # The built-in token does not trigger a second push workflow.
-      - name: Save the snapshot for the next refresh
-        if: github.event_name != 'push'
+      - name: Checkpoint the snapshot daily or on a manual refresh
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && steps.baseline.outputs.checkpoint == 'true')
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

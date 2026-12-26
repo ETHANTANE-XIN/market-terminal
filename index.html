@@ -5,11 +5,15 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#0c1015">
   <title>Market Terminal</title>
-  <meta name="description" content="Follow delayed quotes, charts, headlines, futures positioning, options and the economic calendar in Singapore time.">
+  <meta name="description" content="Follow streaming and delayed quotes, charts, headlines, futures positioning, options and the economic calendar in Singapore time.">
   <link rel="icon" type="image/svg+xml" href="mark.svg">
   <link rel="stylesheet" href="styles.css">
   <script defer src="charts.js"></script>
   <script defer src="app.js"></script>
+  <script defer src="crypto.js"></script>
+  <script defer src="yahoo.js"></script>
+  <script defer src="updates.js"></script>
+  <script defer src="live.js"></script>
   <script defer src="terminal.js"></script>
 </head>
 <body>
@@ -43,14 +47,17 @@
   <noscript>Enable JavaScript to read the market data.</noscript>
   <footer class="wrap">
     <button id="source-status" aria-haspopup="dialog" disabled>Data sources</button>
-    <span>Delayed market data · Singapore time (SGT) · For information only. Options analytics are estimates.</span>
+    <span>Prices may be delayed · Singapore time (SGT) · For information only. Options analytics are estimates.</span>
   </footer>
   <dialog id="sources" aria-labelledby="source-heading">
     <div class="section-head"><h2 id="source-heading">Data status</h2>
       <form method="dialog"><button class="icon-button" aria-label="Close">×</button></form>
     </div>
+    <label class="feed-switch"><input type="checkbox" id="direct" checked> Direct browser updates</label>
+    <div id="feed-details"></div>
+    <p class="muted">While this tab is visible, your browser connects to Coinbase, Yahoo Finance, CNBC, MarketWatch and PipAtlas. Exchange delays apply. Green dots mark quotes timed within the last 90 seconds. Coinbase changes cover 24 hours.</p>
     <div id="source-details"></div>
-    <p class="muted">GitHub schedules a refresh every hour. Runs can be delayed or skipped. Quotes, weekly reports and options have their own timestamps.</p>
+    <p class="muted">GitHub schedules a snapshot every five minutes. Runs can be delayed or skipped. Each source has its own refresh time.</p>
     <a class="text-link" href="https://github.com/ETHANTANE-XIN/market-terminal/actions/workflows/update-data.yml" target="_blank" rel="noopener">View refresh history ↗</a>
   </dialog>
   <div id="notice" role="status" aria-live="polite"></div>

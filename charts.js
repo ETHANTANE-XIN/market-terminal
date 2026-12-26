@@ -5,7 +5,11 @@
 const chartDate = new Intl.DateTimeFormat("en-GB", {
   day: "numeric", month: "short", year: "numeric", timeZone: "UTC"
 });
+const chartTime = new Intl.DateTimeFormat("en-GB", {
+  timeZone:"Asia/Singapore",hourCycle:"h23",hour:"2-digit",minute:"2-digit",second:"2-digit"
+});
 function sessionLabel(raw) {
+  if (typeof raw === "number") return chartTime.format(raw);
   const iso = String(raw).replace(/^(\d\d)\/(\d\d)\/(\d{4})$/, "$3-$1-$2");
   const date = new Date(iso + "T00:00:00Z");
   return Number.isNaN(date.getTime()) ? String(raw) : chartDate.format(date);
@@ -80,7 +84,8 @@ function chartTag(ctx, w, px, py, text) {
 }
 
 // Series supply their own coordinate mapping for trading sessions or strikes.
-function bindChart(canvas, {render, spark, last, name, readout, indexAt, initial = last}) {
+const inspectedTime = new WeakMap();
+function bindChart(canvas, {render, spark, last, name, readout, indexAt, initial = last, samples}) {
   let cursor = null;
   const paint = () => render(cursor);
   chartPaint.set(canvas, paint);
@@ -110,11 +115,14 @@ function bindChart(canvas, {render, spark, last, name, readout, indexAt, initial
   canvas.style.cursor = "crosshair";
   function select(i) {
     cursor = i === null ? null : Math.min(last, Math.max(0, i));
+    if (samples && cursor !== null) inspectedTime.set(canvas,samples[cursor][0]);
+    else inspectedTime.delete(canvas);
     canvas.setAttribute("aria-valuenow", String((cursor ?? initial) + 1));
     canvas.setAttribute("aria-valuetext", readout(cursor ?? initial));
     paint();
   }
-  select(null);
+  const resume = samples?.findIndex(point=>point[0] === inspectedTime.get(canvas));
+  select(resume >= 0 ? resume : null);
   canvas.onpointerdown = canvas.onpointermove = event => {
     const pos = event.clientX - canvas.getBoundingClientRect().left;
     const i = indexAt(pos);
@@ -133,13 +141,14 @@ function bindChart(canvas, {render, spark, last, name, readout, indexAt, initial
   };
 }
 
-function drawLine(canvas, points, color, label) {
+function drawLine(canvas, points, color, label, live = false) {
   const ctx = canvas?.getContext("2d");
   if (!ctx) return;
   const data = (points || []).filter(p => Array.isArray(p) && Number.isFinite(p[1]));
   const spark = canvas.classList.contains("spark");
   const last = data.length - 1;
   const values = data.map(p => p[1]);
+  const span = live && last > 0 ? data[last][0]-data[0][0] : 0;
   const ink = color || (spark ? (values[last] >= values[0] ? "#42d6a3" : "#ff7185") : "#ffb440");
   const min = Math.min(...values), max = Math.max(...values);
   const pad = (max - min) * 0.09 || Math.max(Math.abs(max) * 0.005, 0.01);
@@ -155,14 +164,14 @@ function drawLine(canvas, points, color, label) {
     if (!w || !h) return;
     resetChart(canvas, ctx, w, h);
     if (last < 1) {
-      if (!spark) ctx.fillText("Insufficient history", 6, h / 2);
+      if (!spark) ctx.fillText(live ? (last < 0 ? "Waiting for trades · try a daily range" : "Waiting for another quote…") : "Insufficient history", 6, h / 2);
       return;
     }
 
     const top = spark ? 2 : 10, bottom = h - (spark ? 2 : 26);
     left = spark ? 2 : 4;
     right = w - (spark ? 3 : 6);
-    const x = i => left + i * (right - left) / last;
+    const x = i => left + (span ? (data[i][0]-data[0][0])/span : i/last) * (right - left);
     let y;
     if (spark) {
       y = v => top + (high - v) * (bottom - top) / (high - low);
@@ -172,7 +181,8 @@ function drawLine(canvas, points, color, label) {
       for (let k = 0; k <= gaps; k++) {
         const i = Math.round(k * last / gaps);
         ctx.textAlign = k === 0 ? "left" : k === gaps ? "right" : "center";
-        ctx.fillText(sessionLabel(data[i][0]).replace(/ \d{4}$/, ""), x(i), h - 9);
+        if (span) ctx.fillText(sessionLabel(data[0][0]+k*span/gaps), left+k*(right-left)/gaps, h-9);
+        else ctx.fillText(sessionLabel(data[i][0]).replace(/ \d{4}$/, ""), x(i), h - 9);
       }
     }
 
@@ -211,7 +221,13 @@ function drawLine(canvas, points, color, label) {
 
   bindChart(canvas, {
     render: paint, spark, last: last < 1 ? -1 : last, name: label || "History", readout,
-    indexAt: pos => Math.round((pos - left) * last / (right - left))
+    samples: live ? data : null,
+    indexAt: pos => {
+      const fraction = (pos-left)/(right-left);
+      if (!span) return Math.round(fraction * last);
+      const at = data[0][0] + span*fraction;
+      return data.reduce((best,p,i)=>Math.abs(p[0]-at) < Math.abs(data[best][0]-at) ? i : best,0);
+    }
   });
 }
 

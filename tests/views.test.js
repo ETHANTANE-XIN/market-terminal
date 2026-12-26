@@ -16,7 +16,7 @@ function terminal(data) {
     fetch: () => new Promise(() => {}), setTimeout() {}, setInterval() {}
   });
   const run = code => vm.runInContext(code, context);
-  for (const file of ["app.js", "terminal.js"]) run(readFileSync(require.resolve("../" + file), "utf8"));
+  for (const file of ["app.js", "live.js", "terminal.js"]) run(readFileSync(require.resolve("../" + file), "utf8"));
   run("DATA = data");
   return run;
 }

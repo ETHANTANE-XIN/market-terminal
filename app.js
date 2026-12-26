@@ -83,7 +83,7 @@ const pages = {
   COT: ["COT","cot"], OPT: ["Options","options"], CAL: ["Calendar","calendar"]
 };
 const icon = key => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[key]}"/></svg>`;
-const ranges = [[1,"1M"],[3,"3M"],[6,"6M"],[12,"1Y"]];
+const ranges = [[0,"Live"],[1,"1M"],[3,"3M"],[6,"6M"],[12,"1Y"]];
 const labelFor = q => ({"^GSPC":"S&P 500","^IXIC":"Nasdaq","^DJI":"Dow Jones","^STI":"STI",
   "GC=F":"Gold","CL=F":"WTI crude","SI=F":"Silver","BTC-USD":"Bitcoin","ETH-USD":"Ethereum",
   "^VIX":"VIX","^TNX":"US 10Y","DX-Y.NYB":"DXY"})[q.symbol] || (q.symbol.endsWith("=X") ? q.label : q.symbol);
@@ -124,22 +124,29 @@ function viewNews() {
     <div id="news-results">${newsList(newsMatches())}</div></section>`;
 }
 
+function chartPoints(q,months) {
+  return months ? recentHistory(q.history,months) : livePoints(q);
+}
+function chartReturn(history,months) {
+  if (!months) return `${history.length} observation${history.length===1 ? "" : "s"} · SGT`;
+  const ret = history.length > 1 && history[0][1] ? (history.at(-1)[1]/history[0][1]-1)*100 : null;
+  return `${ranges.find(r=>r[0]===months)[1]} return ${pct(ret)}`;
+}
 function chartPanel(q,months,compact) {
   if (!q) return '<section class="panel empty">No quote data available.</section>';
-  const history = recentHistory(q.history,months);
-  const ret = history.length > 1 && history[0][1] ? (history.at(-1)[1]/history[0][1]-1)*100 : null;
+  const history = chartPoints(q,months);
   const ticker = `<label class="selector">${esc(q.label)} ${icon("down")}
     <select id="instrument" aria-label="Chart instrument">${DATA.quotes.map(s =>
       `<option value="${esc(s.symbol)}" ${s.symbol === q.symbol ? "selected" : ""}>${esc(s.label)} · ${esc(s.symbol)}</option>`).join("")}</select></label>`;
   const action = compact ? `<button class="icon-button expand" data-chart="${esc(q.symbol)}" title="Open full chart" aria-label="Open full chart">${icon("expand")}</button>`
     : `<button class="text-link" data-${hiddenSymbols.has(q.symbol) ? "add" : "remove"}="${esc(q.symbol)}">${icon("list")}${hiddenSymbols.has(q.symbol) ? "Add to watchlist" : "Remove from watchlist"}</button>`;
-  return `<section class="panel quote-panel ${compact ? "compact" : "full"}">
+  return `<section data-quote="${esc(q.symbol)}" class="panel quote-panel ${compact ? "compact" : "full"}">
     <div class="section-head"><div class="instrument">${ticker}<span class="symbol">${esc(q.symbol)}</span></div>${action}</div>
-    <div class="chart-head"><div class="current"><strong>${price(q)}</strong> ${pct(q.change_pct)} <small>Day</small></div>
+    <div class="chart-head"><div class="current"><strong data-price>${price(q)}</strong> <span data-change>${pct(q.change_pct)}</span> <small data-period>${quotePeriod(q)}</small></div>
       ${chips(ranges,months,"range")}</div>
     <canvas class="chart" id="main-chart"></canvas>
-    <div class="chart-foot"><span>${esc(q.currency)} · ${sgt(q.as_of)}</span><span>${ranges.find(r=>r[0]===months)[1]} return ${pct(ret)}</span></div>
-    ${compact ? "" : `<p class="muted">Yahoo Finance · Delayed prices. Use the arrow keys or move across the chart to inspect daily values.</p>
+    <div class="chart-foot"><span>${esc(q.currency)} · <span data-time>${quoteTime(q)}</span></span><span data-return>${chartReturn(history,months)}</span></div>
+    ${compact ? "" : `<p class="muted">${months ? "Daily prices from Yahoo Finance through " + esc(history.at(-1)?.[0] || "—") + "." : "Up to 15 minutes of observations from this tab, sampled once per second when available."} Prices may be delayed. Use the arrow keys or move across the chart to inspect values.</p>
       ${chips(DATA.quotes.map(s=>s.symbol),q.symbol,"chart")}`}
   </section>`;
 }
@@ -160,15 +167,18 @@ function calendarPreview() {
     </button>`).join("") : '<p class="empty">No high-impact events in this snapshot.</p>'}</section>`;
 }
 
+const topMovers = () => watching().filter(q=>Number.isFinite(q.change_pct)).sort(movers).slice(0,6);
+function moverRow(q) {
+  return `<button class="move-row" data-quote="${esc(q.symbol)}" data-chart="${esc(q.symbol)}" title="${esc(q.label)} · ${quotePeriod(q)} · ${quoteTime(q)}">
+    <span>${esc(labelFor(q))}</span><canvas class="spark" data-spark="${esc(q.symbol)}"></canvas>
+    <span data-price>${price(q)}</span><span data-change>${pct(q.change_pct)}</span></button>`;
+}
 function viewTopnews() {
-  const leaders = watching().filter(q=>Number.isFinite(q.change_pct)).sort(movers).slice(0,6);
   return `<div class="dashboard">
     ${chartPanel(quote(overviewSymbol) || DATA.quotes[0],overviewMonths,true)}
     <section class="panel movers">${sectionHead("mover","Top movers",more("MON","Watchlist"))}
-      <div class="move-row subhead"><span>Instrument</span><span>3M trend</span><span>Last</span><span>Day</span></div>
-      ${leaders.map(q=>`<button class="move-row" data-chart="${esc(q.symbol)}">
-        <span>${esc(labelFor(q))}</span><canvas class="spark" data-spark="${esc(q.symbol)}"></canvas>
-        <span>${price(q)}</span>${pct(q.change_pct)}</button>`).join("") || '<p class="empty">No daily moves in your watchlist.</p>'}
+      <div class="move-row subhead"><span>Instrument</span><span>3M trend</span><span>Last</span><span>Change</span></div>
+      ${topMovers().map(moverRow).join("") || '<p class="empty">No daily moves in your watchlist.</p>'}
     </section>
     <section class="panel headlines">${sectionHead("news","Latest headlines",more("NEWS","All news"))}
       ${newsList(DATA.news.slice(0,6))}
@@ -178,13 +188,13 @@ function viewTopnews() {
 }
 
 function quoteTable(quotes, editable=false) {
-  const rows = quotes.map(q => `<tr><td><button class="instrument-link" data-chart="${esc(q.symbol)}">
+  const rows = quotes.map(q => `<tr data-quote="${esc(q.symbol)}"><td><button class="instrument-link" data-chart="${esc(q.symbol)}">
     ${esc(q.label)}<small>${esc(q.symbol)}</small></button></td>
-    <td>${price(q)}</td><td>${pct(q.change_pct)}</td>
+    <td data-price>${price(q)}</td><td><span data-change>${pct(q.change_pct)}</span><small data-period>${quotePeriod(q)}</small></td>
     ${editable ? `<td class="trend"><canvas class="spark" data-spark="${esc(q.symbol)}"></canvas></td>` : ""}
-    <td class="muted">${sgt(q.as_of)}</td>
+    <td class="muted" data-time>${quoteTime(q)}</td>
     ${editable ? `<td><button class="icon-button" title="Remove ${esc(q.symbol)}" aria-label="Remove ${esc(q.symbol)}" data-remove="${esc(q.symbol)}">${icon("close")}</button></td>` : ""}</tr>`).join("");
-  return `<table><thead><tr><th>Instrument</th><th>Last</th><th>Day</th>${editable ? '<th class="trend">3M trend</th>' : ""}<th>As of</th>${editable ? "<th></th>" : ""}</tr></thead><tbody>${rows}</tbody></table>`;
+  return `<table><thead><tr><th>Instrument</th><th>Last</th><th>Change</th>${editable ? '<th class="trend">3M trend</th>' : ""}<th>As of</th>${editable ? "<th></th>" : ""}</tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 function viewMon() {
@@ -397,11 +407,16 @@ function viewCal() {
 const RENDER = { TOPNEWS: viewTopnews, NEWS: viewNews, MON: viewMon, CHT: viewCht,
   INOV: viewInov, SENT: viewSent, COT: viewCot, OPT: viewOpt, CAL: viewCal };
 
+function paintMainChart(q,months) {
+  const points = chartPoints(q,months);
+  drawLine($("main-chart"),points,undefined,q.label,!months);
+  if (!months) document.querySelector("[data-return]").textContent = chartReturn(points,months);
+}
 function afterRender() {
   if (view === "TOPNEWS" || view === "CHT") {
     const primary = view === "CHT";
     const q = quote(primary ? chartSymbol : overviewSymbol) || DATA.quotes[0];
-    if (q) drawLine($("main-chart"),recentHistory(q.history,primary ? chartMonths : overviewMonths),undefined,q.label);
+    if (q) paintMainChart(q,primary ? chartMonths : overviewMonths);
   }
   document.querySelectorAll("[data-spark]").forEach(c => drawLine(c,recentHistory(quote(c.dataset.spark)?.history,3)));
   if (view === "COT") document.querySelectorAll("[data-cot]").forEach(c=>{

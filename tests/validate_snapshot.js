@@ -5,7 +5,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const dir = process.argv[2] || path.join(__dirname, "..");
-const assets = ["app.js", "charts.js", "terminal.js", "styles.css", "mark.svg"];
+const assets = ["app.js", "charts.js", "terminal.js", "crypto.js", "yahoo.js",
+  "updates.js", "live.js", "styles.css", "mark.svg"];
 const files = ["index.html", "data.json", ...assets];
 
 function read(file) {
@@ -30,6 +31,7 @@ const d = JSON.parse(site["data.json"]);
 const text = value => typeof value === "string" && value.trim().length > 0;
 const record = value => value && typeof value === "object" && !Array.isArray(value);
 const date = value => text(value) && Number.isFinite(Date.parse(value));
+const recorded = value => date(value) && Date.parse(value) <= Date.now();
 const series = points => Array.isArray(points) && points.every(point =>
   Array.isArray(point) && point.length === 2 && date(point[0]) && Number.isFinite(point[1]));
 function rows(values, name, valid) {
@@ -37,10 +39,14 @@ function rows(values, name, valid) {
   values.forEach((row, index) => assert(record(row) && valid(row), name + " invalid row " + index));
 }
 
-assert(date(d.meta?.generated_at), "Invalid snapshot timestamp");
+assert(recorded(d.meta?.generated_at), "Invalid or future snapshot timestamp");
+if (process.argv.includes("--require-version") || fs.existsSync(path.join(dir, "version.json"))) {
+  assert.deepEqual(JSON.parse(read("version.json")), {generated_at: d.meta.generated_at},
+    "version.json must match data.json");
+}
 for (const key of ["quotes", "news", "sentiment", "cot", "options", "calendar"]) {
   const source = d.meta.sources?.[key];
-  assert(text(source?.status) && (source.updated_at === null || date(source.updated_at)),
+  assert(text(source?.status) && (source.updated_at === null || recorded(source.updated_at)),
     "Invalid source metadata for " + key);
 }
 

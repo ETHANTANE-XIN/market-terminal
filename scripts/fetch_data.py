@@ -2,11 +2,13 @@
 """Fetch free public market data into data.json for the Market Terminal.
 
 Standard library only — no pip installs, no API keys.
+Manual runs refresh every section. Pass --scheduled to reuse recent sections.
 Each source runs in its own try/except. If a source fails, the previous
 data for that section (from the existing data.json) is kept and the error
 is recorded in meta.sources. Nothing is ever fabricated: a section is
 either real fetched data, previous real data, or empty with an error note.
 """
+import argparse
 import json
 import math
 import os
@@ -870,7 +872,23 @@ SECTIONS = [
 ]
 
 
-def main():
+def refresh_due(key, source, now):
+    """Compare the last successful source refresh with its own cadence."""
+    if key == "quotes":
+        return True
+    # This broad UTC window covers US sessions in both daylight and standard
+    # time, including delayed quotes after the close. Holidays use weekday rates.
+    us_day = now.weekday() < 5 and 13 <= now.hour < 22
+    minutes = {"news": 10, "calendar": 10, "sentiment": 20, "cot": 360,
+               "options": 15 if us_day else 180}
+    try:
+        age = now - datetime.fromisoformat(source.get("updated_at"))
+    except (TypeError, ValueError):
+        return True  # No usable timestamp, or a timestamp without a UTC offset.
+    return age < timedelta(0) or age >= timedelta(minutes=minutes[key])
+
+
+def main(scheduled=False):
     previous = {}
     if os.path.exists(DATA_PATH):
         try:
@@ -880,8 +898,16 @@ def main():
             previous = {}
 
     data = {"meta": {"generated_at": now_iso(), "sources": {}}}
-    failures = 0
+    failures = attempted = 0
     for key, fn in SECTIONS:
+        old = previous.get("meta", {}).get("sources", {}).get(key, {})
+        if (scheduled and previous.get(key) and old.get("status")
+                and not refresh_due(key, old, datetime.now(timezone.utc))):
+            data[key] = previous[key]
+            data["meta"]["sources"][key] = old
+            print(f"[skip] {key}: last refreshed {old['updated_at']}")
+            continue
+        attempted += 1
         try:
             value, detail, status = fn(previous.get(key))
             if not value:
@@ -900,11 +926,17 @@ def main():
             else:
                 data[key] = [] if key not in ("sentiment", "options") else {}
                 status = "failed (no previous data)"
-            old = previous.get("meta", {}).get("sources", {}).get(key, {})
             data["meta"]["sources"][key] = {
                 "status": status, "detail": str(exc),
                 "updated_at": old.get("updated_at")}
             print(f"[fail] {key}: {exc} -> {status}", file=sys.stderr)
+
+    # A cached section is not a successful fetch. Never advance the snapshot
+    # timestamp on an all-failed run, even when only quotes were due.
+    if failures == attempted or failures > len(SECTIONS) // 2:
+        print(f"Keeping previous snapshot: {failures}/{attempted} refreshes failed",
+              file=sys.stderr)
+        return 1
 
     # Only replace the last known snapshot after writing a valid JSON file.
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
@@ -914,10 +946,11 @@ def main():
     os.replace(temporary_path, DATA_PATH)
     size_kb = os.path.getsize(DATA_PATH) / 1024
     print(f"Wrote {DATA_PATH} ({size_kb:.0f} KB), {failures} source(s) failed")
-    # Succeed if at least half the sections are fresh, so one blocked
-    # source does not turn the whole hourly run red.
-    return 0 if failures <= len(SECTIONS) // 2 else 1
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description="Refresh the Market Terminal snapshot.")
+    parser.add_argument("--scheduled", action="store_true",
+                        help="Always fetch quotes and reuse recent slower-moving sections.")
+    sys.exit(main(scheduled=parser.parse_args().scheduled))

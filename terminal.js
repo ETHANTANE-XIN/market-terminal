@@ -42,6 +42,7 @@ function render() {
     if (open.includes(details.querySelector("summary")?.textContent)) details.open = true;
   }
   afterRender();
+  markRecent();
   if (wasInside) {
     const target = active.id ? $(active.id) : [...root.querySelectorAll("button")].find(el =>
       Object.entries(active.dataset).some(([key,value])=>el.dataset[key] === value));
@@ -225,16 +226,11 @@ $("view").addEventListener("input",ev=>{
 const names = {quotes:"Quotes",news:"News",sentiment:"Sentiment",cot:"CFTC positioning",options:"Options",calendar:"Calendar"};
 function updateStatus() {
   const {generated_at,sources} = DATA.meta;
-  const minutes = Math.max(0, Math.floor((Date.now()-Date.parse(generated_at))/60000));
-  const age = minutes < 1 ? "just now" : minutes < 60 ? `${minutes}m ago` : `${Math.floor(minutes/60)}h ${minutes%60}m ago`;
   const issues = Object.values(sources).filter(s=>s.status!=="ok").length;
-  const stale = minutes >= 120;
-  const button = $("updated");
-  button.innerHTML = `<span class="dot ${stale ? "late" : issues ? "partial" : ""}"></span>${stale ? "Stale · " : "Updated "}${age} ${icon("down")}`;
-  button.title = `Snapshot ${sgt(generated_at)} · View data status`;
-  button.setAttribute("aria-label",`${button.textContent.trim()}. View data status`);
-  button.disabled = $("source-status").disabled = false;
-  $("source-status").textContent = issues ? `Data status · ${issues} incomplete ${issues===1 ? "feed" : "feeds"}` : "Data status · All feeds available";
+  updateDirectStatus();
+  $("updated").title = `Snapshot ${sgt(generated_at)} · View data status`;
+  $("updated").disabled = $("source-status").disabled = false;
+  $("source-status").textContent = issues ? `Snapshot · ${issues} incomplete ${issues===1 ? "feed" : "feeds"}` : "Snapshot · All feeds available";
   $("source-details").innerHTML = `<p>Snapshot from ${sgt(generated_at)}</p>`+
     Object.entries(sources).map(([key,s])=>`<div class="source">
       <strong>${esc(names[key] || key)}</strong> <span class="${s.status === "ok" ? "up" : "warn"}">${esc(s.status)}</span>
@@ -262,14 +258,31 @@ $("next-ticker").onclick = ()=>stepTape(1);
 $("prev-ticker").onclick = ()=>stepTape(-1);
 window.addEventListener("resize",fitTape);
 function renderTape() {
-  $("tape").innerHTML = ["^GSPC","^IXIC","^DJI","GC=F","CL=F","EURUSD=X","BTC-USD","^VIX","USDJPY=X","USDSGD=X"]
-    .map(quote).filter(Boolean).map(q=>`<button data-chart="${esc(q.symbol)}" title="${esc(q.label)} · ${sgt(q.as_of)}">
-      <b>${esc(labelFor(q))}</b> ${price(q)} ${pct(q.change_pct)}</button>`).join("");
+  $("tape").innerHTML = ["BTC-USD","^GSPC","^IXIC","GC=F","EURUSD=X","ETH-USD","^DJI","CL=F","^VIX","USDJPY=X","USDSGD=X"]
+    .map(quote).filter(Boolean).map(q=>`<button data-quote="${esc(q.symbol)}" data-chart="${esc(q.symbol)}" title="${esc(q.label)} · ${quotePeriod(q)} · ${quoteTime(q)}">
+      <b>${esc(labelFor(q))}</b> <span data-price>${price(q)}</span> <span data-change>${pct(q.change_pct)}</span></button>`).join("");
   fitTape();
 }
 
 let loading = false;
 let lastCheck = 0;
+let lastDownload = 0;
+let hasManifest = true;
+async function checkVersion(signal) {
+  // The deployed manifest is tiny. Avoid downloading a year of price
+  // history every minute on slow or metered connections.
+  if (hasManifest) {
+    try {
+      const response = await fetch("version.json?t="+Math.floor(Date.now()/60000),{cache:"no-store",signal});
+      if (response.status === 404) hasManifest = false; // Local preview without a build
+      if (response.ok) {
+        const stamp = Date.parse((await response.json()).generated_at);
+        if (Number.isFinite(stamp)) return stamp > Date.parse(DATA.meta.generated_at);
+      }
+    } catch (err) { if (signal.aborted) throw err; }
+  }
+  return Date.now()-lastDownload >= 300000;
+}
 async function load(manual=false) {
   if (loading) return;
   loading = true;
@@ -279,9 +292,12 @@ async function load(manual=false) {
   const timeout = setTimeout(()=>controller.abort(),15000);
   let next;
   try {
-    const response = await fetch("data.json",{cache:"no-store",signal:controller.signal});
+    if (DATA && !manual && !(await checkVersion(controller.signal))) return;
+    const stamp = manual ? Date.now() : Math.floor(Date.now()/60000);
+    const response = await fetch("data.json?t="+stamp,{cache:"no-store",signal:controller.signal});
     if (!response.ok) throw Error(`HTTP ${response.status}`);
     next = await response.json();
+    lastDownload = Date.now();
     if (!Number.isFinite(Date.parse(next?.meta?.generated_at)) || !next.meta.sources ||
         !Array.isArray(next.quotes) || !next.quotes.length || !Array.isArray(next.news) ||
         !Array.isArray(next.cot) || !Array.isArray(next.calendar) || !next.options || !next.sentiment)
@@ -307,6 +323,7 @@ async function load(manual=false) {
     updateStatus();
     return;
   }
+  if (!initial) retainNewer(next,DATA);
   DATA = next;
   if (initial) {
     $("tabs").innerHTML = VIEWS.map(code=>`<button data-view="${code}" title="${code}">${icon(pages[code][1])}${pages[code][0]}</button>`).join("");
@@ -317,9 +334,13 @@ async function load(manual=false) {
     notify("New market snapshot loaded.");
   }
   renderTape();
+  syncFeeds();
   updateStatus();
 }
-$("refresh").onclick = ()=>load(true);
+$("refresh").onclick = ()=>{
+  if (feedsActive) feeds.forEach(feed=>feed.refresh());
+  load(true);
+};
 let lastDay = daySG(Date.now());
 function checkVisible() {
   if (document.hidden) return;
@@ -339,7 +360,7 @@ function checkVisible() {
       document.querySelector(".calendar-preview").outerHTML = calendarPreview();
     }
   }
-  if (Date.now()-lastCheck >= 300000) load();
+  if (navigator.onLine !== false && Date.now()-lastCheck >= 55000) load();
 }
 document.addEventListener("visibilitychange",checkVisible);
 setInterval(checkVisible,60000);

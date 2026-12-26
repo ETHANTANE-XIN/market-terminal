@@ -73,3 +73,14 @@ test("GEX uses strike distance, signed bar heights and the strike nearest spot",
   c.onpointermove({ clientX: x4 });
   assert.match(c.attrs["aria-valuetext"], /Strike 104.*\$200/);
 });
+test("live charts use Singapore trade times and preserve an inspected value on new ticks",()=>{
+  const c=canvas(), t=Date.parse("2026-01-02T18:00:00Z");
+  const ticks=[[t,100],[t+1000,101],[t+5000,104]];
+  browser.drawLine(c,ticks,undefined,"BTC-USD",true);
+  assert.match(c.attrs["aria-valuetext"],/02:00:05.*104/);
+  c.onkeydown({key:"ArrowLeft",preventDefault(){}});
+  browser.drawLine(c,[...ticks,[t+6000,105]],undefined,"BTC-USD",true);
+  assert.match(c.attrs["aria-valuetext"],/02:00:01.*101/);
+  c.onkeydown({key:"End",preventDefault(){}});
+  assert.match(c.attrs["aria-valuetext"],/02:00:06.*105/);
+});

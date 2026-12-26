@@ -250,3 +250,26 @@ dialog .icon-button { font-size: 20px; }
   .move-row { grid-template-columns: 1.3fr 1fr 1fr; }
   .panel { --pad: 11px; }
 }
+/* Freshness always follows the quote's exchange time. */
+.feed-switch { display: flex; align-items: center; gap: 9px; font-weight: 600; cursor: pointer; }
+.feed-switch input { margin: 0; width: 16px; height: 16px; accent-color: var(--green); }
+#feed-details { font: 12px/1.6 var(--mono); white-space: pre-line; color: var(--muted); margin: 10px 0; }
+#updated { white-space: nowrap; }
+.chart-foot span [data-time] { font: inherit; margin: 0; }
+[data-price] { font-variant-numeric: tabular-nums; }
+[data-quote].recent [data-price]::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  margin-right: 5px; vertical-align: .15em; background: var(--green);
+}
+.quote-panel.recent [data-price]::before { width: 8px; height: 8px; vertical-align: .25em; margin-right: 8px; }
+td small[data-period] { display: block; font: 11px/1.3 "Segoe UI",sans-serif; margin-top: 2px; }
+td[data-time] { white-space: normal; font-size: 12px; }
+@media (max-width: 740px) {
+  .chart-head .chips button { padding: 7px 9px; }
+  .watch td[data-price] { white-space: nowrap; }
+}
+@media (max-width: 360px) {
+  #updated { font-size: 10px; }
+  .brand { font-size: 14px; }
+  .brand img { width: 19px; height: 19px; }
+}
