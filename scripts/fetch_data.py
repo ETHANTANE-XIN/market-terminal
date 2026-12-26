@@ -16,7 +16,9 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_PATH = os.path.join(ROOT, "data.json")
@@ -97,28 +99,24 @@ def fetch_quotes(previous=None):
                       .get("close") or [])
             history = []
             for ts, close in zip(stamps, closes):
+                close = num(close)
                 if close is None:
                     continue
                 day = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
-                history.append([day, round(float(close), 4)])
+                history.append([day, round(close, 4)])
+            if not history:
+                raise RuntimeError("no usable price history")
             price = num(meta.get("regularMarketPrice"))
-            if price is None and history:
-                price = history[-1][1]
             if price is None:
                 raise RuntimeError("no price")
-            # Day change vs the prior daily close. (meta.chartPreviousClose
-            # is the close before the 1y window, not yesterday — don't use
-            # it.) If the last history bar is today's price, yesterday is
-            # the bar before it; otherwise the last bar is yesterday.
-            prev = None
-            if len(history) > 1 and price is not None:
-                if abs(history[-1][1] - price) <= max(0.01, abs(price) * 0.001):
-                    prev = history[-2][1]
-                else:
-                    prev = history[-1][1]
-            change_pct = None
-            if price is not None and prev:
-                change_pct = round((price / prev - 1) * 100, 2)
+            # A daily bar can lag the quote or refer to a different session.
+            # chartPreviousClose refers to the start of the one-year window.
+            change_pct = num(meta.get("regularMarketChangePercent"))
+            prev = num(meta.get("previousClose"))
+            if change_pct is None and prev:
+                change_pct = (price / prev - 1) * 100
+            if change_pct is not None:
+                change_pct = round(change_pct, 2)
             as_of = None
             if meta.get("regularMarketTime"):
                 as_of = datetime.fromtimestamp(
@@ -148,7 +146,7 @@ NEWS_FEEDS = [
     ("MarketWatch", "https://feeds.marketwatch.com/marketwatch/topstories/"),
     ("CNBC", "https://www.cnbc.com/id/100003114/device/rss/rss.html"),
     ("Investing.com", "https://www.investing.com/rss/news_25.rss"),
-    ("FXStreet", "https://www.fxstreet.com/rss/news"),
+    ("Investing.com FX", "https://www.investing.com/rss/news_1.rss"),
 ]
 CATEGORY_RULES = [
     ("Commodities", r"gold|silver|oil|crude|opec|copper|commodit"),
@@ -167,35 +165,62 @@ def categorise(title):
     return "Markets"
 
 
+def headline_time(item):
+    """Sort zoned dates in UTC and zone-less entries by their supplied clock."""
+    stamp = item.get("published", "")
+    try:
+        dt = parsedate_to_datetime(stamp)
+    except (ValueError, TypeError, OverflowError):
+        try:
+            dt = datetime.fromisoformat(stamp)
+        except (ValueError, TypeError):
+            return datetime.min
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
 def fetch_news(previous=None):
     items = []
-    seen = set()
     errors = []
+    kept = []
+    cached = []
     for source, url in NEWS_FEEDS:
         try:
             raw = fetch(url, HEADERS_BROWSER)
             root = ET.fromstring(raw)
-            count = 0
+            stories = []
             for item in root.iter("item"):
                 title = (item.findtext("title") or "").strip()
                 link = (item.findtext("link") or "").strip()
-                if not title or not link or title in seen:
+                if not title or not link.startswith(("https://", "http://")):
                     continue
-                seen.add(title)
-                items.append({
+                stories.append({
                     "title": title, "link": link, "source": source,
                     "published": (item.findtext("pubDate") or "").strip(),
                     "category": categorise(title),
                 })
-                count += 1
-                if count >= 15:
-                    break
+            if not stories:
+                raise RuntimeError("no usable stories")
+            items.extend(sorted(stories, key=headline_time, reverse=True)[:15])
         except Exception as exc:
             errors.append(f"{source}: {exc}")
+            prior = [dict(n, cached=True) for n in previous or [] if n.get("source") == source]
+            if prior:
+                cached.extend(prior[:15])
+                kept.append(source)
     if not items:
         raise RuntimeError("all RSS feeds failed: " + "; ".join(errors))
-    detail = f"{len(items)} headlines from RSS"
-    return section_result(items[:60], detail, errors)
+    # Fresh headlines always take priority over a failed feed's cached copy.
+    headlines = []
+    seen = set()
+    for story in sorted(items, key=headline_time, reverse=True) + cached:
+        title = story["title"].casefold()
+        if title not in seen:
+            seen.add(title)
+            headlines.append(story)
+    headlines = headlines[:60]
+    return section_result(headlines, f"{len(headlines)} headlines from RSS", errors, kept)
 
 
 # ---------------------------------------------------------------- sentiment
@@ -214,17 +239,25 @@ def fetch_polymarket():
                     prices = json.loads(prices)
                 except ValueError:
                     prices = None
-            if prices:
+            if isinstance(prices, list) and prices:
                 prob = num(prices[0])
-                if prob is not None and (best is None or
-                                         num(m.get("volume24hr"), 0) >
-                                         num(best.get("volume24hr"), 0)):
+                if (prob is not None and 0 <= prob <= 1 and
+                        (best is None or num(m.get("volume24hr"), 0) >
+                         num(best.get("volume24hr"), 0))):
                     best = dict(m, _prob=prob)
         if best is None:
             continue
+        outcomes = best.get("outcomes")
+        if isinstance(outcomes, str):
+            try:
+                outcomes = json.loads(outcomes)
+            except ValueError:
+                outcomes = None
+        outcome = outcomes[0] if isinstance(outcomes, list) and outcomes else None
         out.append({
             "title": ev.get("title", ""),
             "market": best.get("question", ""),
+            "outcome": outcome if isinstance(outcome, str) else None,
             "probability_pct": round(best["_prob"] * 100, 1),
             "volume_24h": num(ev.get("volume24hr"), num(best.get("volume24hr"))),
             "end_date": ev.get("endDate", ""),
@@ -302,7 +335,6 @@ X_ACCOUNTS = [
 
 
 def fetch_x_posts():
-    from email.utils import parsedate_to_datetime
     posts = []
     errors = []
     for handle, label in X_ACCOUNTS:
@@ -507,8 +539,9 @@ def fetch_pcr_history(days=15):
                 ratios = {}
                 for entry in data.get("ratios", []):
                     key = PCR_KEYS.get(entry.get("name", ""))
-                    if key:
-                        ratios[key] = num(entry.get("value"))
+                    value = num(entry.get("value"))
+                    if key and value is not None:
+                        ratios[key] = value
                 if ratios:
                     history.append(dict(date=day.isoformat(), **ratios))
             except Exception:
@@ -554,6 +587,8 @@ def analyse_chain(symbol, label):
     today = datetime.now(timezone.utc).date()
     expiries = sorted({c["expiry"] for c in contracts
                        if c["expiry"] >= today.isoformat()})[:6]
+    if not expiries:
+        raise RuntimeError(f"no current expiries for {symbol}")
 
     def max_pain(expiry):
         chain = [c for c in contracts if c["expiry"] == expiry]
@@ -574,11 +609,11 @@ def analyse_chain(symbol, label):
         chain = [c for c in contracts if c["expiry"] == expiry]
         strikes = sorted({c["strike"] for c in chain})
         atm = min(strikes, key=lambda s: abs(s - spot))
-        total = 0.0
-        for c in chain:
-            if c["strike"] == atm and c["ask"] > 0:
-                total += (c["bid"] + c["ask"]) / 2
-        return round(total, 2) if total else None
+        legs = {c["type"]: (c["bid"] + c["ask"]) / 2 for c in chain
+                if c["strike"] == atm and 0 < c["bid"] <= c["ask"]}
+        if "C" not in legs or "P" not in legs:
+            return None
+        return round(legs["C"] + legs["P"], 2)
 
     expiry_rows = []
     for expiry in expiries:
@@ -595,10 +630,11 @@ def analyse_chain(symbol, label):
 
     # Modelled GEX: assume dealers long calls / short puts (common
     # convention). Exact dealer positions are not public — estimate only.
+    start = today.isoformat()
     cutoff = (today + timedelta(days=45)).isoformat()
     gex_by_strike = {}
     for c in contracts:
-        if c["expiry"] > cutoff or abs(c["strike"] / spot - 1) > 0.15:
+        if not start <= c["expiry"] <= cutoff or abs(c["strike"] / spot - 1) > 0.15:
             continue
         sign = 1 if c["type"] == "C" else -1
         gex = sign * c["gamma"] * c["oi"] * 100 * spot * spot * 0.01
@@ -686,16 +722,31 @@ def fetch_options(previous=None):
     fresh_pcr = len(pcr_history)
     if not pcr_history:
         errors.append("no put/call history")
-        if cached_market.get("pcr_history"):
-            pcr_history = cached_market["pcr_history"]
-            kept.append("put/call history")
+    # Cboe can return older sessions when a newer daily file is unavailable.
+    # Preserve the latest published ratio and any gaps inside the window.
+    ratios = {r["date"]: r for r in cached_market.get("pcr_history") or []}
+    ratios.update({r["date"]: r for r in pcr_history})
+    merged = [ratios[day] for day in sorted(ratios)[-15:]]
+    if merged != pcr_history:
+        pcr_history = merged
+        kept.append("put/call history")
     market = {
         "pcr_history": pcr_history,
         "pcr_latest": pcr_history[-1] if pcr_history else None,
-        "vix": fetch_index_quote("_VIX"),
-        "skew": fetch_index_quote("_SKEW"),
-        "vvix": fetch_index_quote("_VVIX"),
     }
+    fresh_indices = 0
+    for index in ("vix", "skew", "vvix"):
+        try:
+            quote = fetch_index_quote("_" + index.upper())
+            if quote["price"] is None:
+                raise RuntimeError("no price")
+            market[index] = quote
+            fresh_indices += 1
+        except Exception as exc:
+            errors.append(f"{index.upper()}: {exc}")
+            market[index] = cached_market.get(index)
+            if market[index]:
+                kept.append(index.upper())
     # VIX 90-session history + 1y percentile from Cboe's free CSV.
     try:
         raw = fetch("https://cdn.cboe.com/api/global/us_indices/daily_prices/"
@@ -709,7 +760,7 @@ def fetch_options(previous=None):
             raise RuntimeError("no closes")
         market["vix_history"] = [[d, c] for d, c in closes[-90:]]
         last_year = [c for _, c in closes[-252:]]
-        if last_year and market["vix"]["price"] is not None:
+        if last_year and (market["vix"] or {}).get("price") is not None:
             below = sum(1 for c in last_year if c < market["vix"]["price"])
             market["vix_percentile_1y"] = round(below / len(last_year) * 100)
     except Exception as exc:
@@ -732,66 +783,72 @@ def fetch_options(previous=None):
                 chains[key] = cached_chains[key]
                 kept.append(key)
         time.sleep(0.2)
-    if not fresh_chains and not fresh_pcr:
+    if not fresh_chains and not fresh_pcr and not fresh_indices:
         raise RuntimeError("Cboe options failed: " + "; ".join(errors))
-    detail = (f"Cboe PCR {fresh_pcr} sessions, VIX "
-              f"{market['vix']['price']}, {fresh_chains} delayed chains")
+    detail = (f"Cboe PCR {fresh_pcr} sessions, {fresh_indices} volatility indices, "
+              f"{fresh_chains} delayed chains")
     return section_result({"market": market, "chains": chains}, detail, errors, kept)
 
 
 # ---------------------------------------------------------------- calendar
+def release_key(event):
+    """PipAtlas uses Unix seconds and titles like 'gdp qq' for 'GDP q/q'."""
+    stamp = datetime.fromisoformat(event["date"])
+    if stamp.tzinfo is None:
+        raise ValueError("calendar date has no time zone")
+    title = re.sub(r"[-/]", "", event["title"].lower().strip())
+    return int(stamp.timestamp()), event["country"], title
+
+
 def fetch_calendar(previous=None):
     events = []
+    keys = []
     errors = []
-    for name in ("ff_calendar_thisweek.json", "ff_calendar_nextweek.json"):
+    rows = fetch_json("https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+                      HEADERS_BROWSER)
+    for row in rows:
         try:
-            rows = fetch_json("https://nfs.faireconomy.media/" + name,
-                              HEADERS_BROWSER)
-            for row in rows:
-                events.append({
-                    "title": row.get("title", ""),
-                    "country": row.get("country", ""),
-                    "date": row.get("date", ""),  # ISO with US Eastern offset
-                    "impact": row.get("impact", ""),
-                    "forecast": row.get("forecast", ""),
-                    "previous": row.get("previous", ""),
-                    "actual": "",
-                })
-        except Exception as exc:
-            errors.append(f"{name}: {exc}")
+            if not row.get("title") or not row.get("country"):
+                raise ValueError("missing event name or currency")
+            keys.append(release_key(row))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            errors.append("invalid calendar event")
+            continue
+        events.append({key: row.get(key, "") for key in
+                       ("title", "country", "date", "impact", "forecast", "previous")})
     if not events:
-        raise RuntimeError("Forex Factory feed failed: " + "; ".join(errors))
+        raise RuntimeError("Forex Factory returned no usable events")
 
-    # The free Forex Factory feed has no actuals. Unofficial free source
-    # tested live 2026-12-17: PipAtlas publishes actuals at
-    # pipatlas.com/api/actuals (no key; personal/non-commercial terms),
-    # keyed "<unix epoch>|<lowercase event name>". If it fails, fall back
-    # to actuals already in the previous data.json so released values
-    # never blank out.
+    # PipAtlas's personal-use feed includes a currency-aware index. Only
+    # use legacy values when there is no ambiguity about the currency.
     actuals = {}
+    by_currency = {}
     actuals_note = ""
     try:
         payload = fetch_json("https://pipatlas.com/api/actuals",
                              HEADERS_BROWSER)
         actuals = payload.get("actuals") or {}
+        by_currency = payload.get("actualsV2") or {}
+        if not isinstance(actuals, dict) or not isinstance(by_currency, dict):
+            raise ValueError("unexpected actuals format")
         actuals_note = f"PipAtlas actuals updated {payload.get('updated', '')}"
     except Exception as exc:
+        actuals, by_currency = {}, {}
         errors.append(f"pipatlas actuals: {exc}")
-    prev_actuals = {}
-    for e in (previous or []):
-        if e.get("actual"):
-            prev_actuals[(e.get("date", ""), e.get("title", ""))] = e["actual"]
+    prev_actuals = {(e["date"], e["country"], e["title"]): e["actual"]
+                    for e in previous or [] if e.get("actual") not in (None, "")}
+    counts = Counter((stamp, title) for stamp, _, title in keys)
     matched = 0
-    for e in events:
-        value = ""
-        try:
-            epoch = int(datetime.fromisoformat(e["date"]).timestamp())
-            value = actuals.get(f"{epoch}|{e['title'].lower()}", "")
-        except Exception:
-            value = ""
-        if not value:
-            value = prev_actuals.get((e["date"], e["title"]), "")
-        e["actual"] = value or ""
+    reused = 0
+    for e, (epoch, country, title) in zip(events, keys):
+        value = by_currency.get(f"{epoch}|{country}|{title}")
+        if not by_currency and counts[epoch, title] == 1:
+            original = e["title"].lower()
+            value = actuals.get(f"{epoch}|{title}", actuals.get(f"{epoch}|{original}"))
+        if value in (None, ""):
+            value = prev_actuals.get((e["date"], country, e["title"]), "")
+            reused += int(value != "")
+        e["actual"] = str(value)
         if e["actual"]:
             matched += 1
     events.sort(key=lambda e: e["date"])
@@ -799,7 +856,7 @@ def fetch_calendar(previous=None):
               f"{matched} with actuals")
     if actuals_note:
         detail += f" ({actuals_note})"
-    return section_result(events, detail, errors)
+    return section_result(events, detail, errors, [f"{reused} actuals"] if reused else [])
 
 
 # ---------------------------------------------------------------- main

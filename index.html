@@ -1,27 +1,58 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Market Terminal</title>
-<meta name="description" content="Personal market terminal: news, watchlist, charts, sentiment, COT positioning, options data and economic calendar. Public data, refreshed hourly.">
-<link rel="stylesheet" href="styles.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0c1015">
+  <title>Market Terminal</title>
+  <meta name="description" content="Follow delayed quotes, charts, headlines, futures positioning, options and the economic calendar in Singapore time.">
+  <link rel="icon" type="image/svg+xml" href="mark.svg">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="charts.js"></script>
+  <script defer src="app.js"></script>
+  <script defer src="terminal.js"></script>
 </head>
 <body>
-<header>
-  <div class="brand">MARKET TERMINAL</div>
-  <form id="command-form" autocomplete="off">
-    <input id="command" type="text" placeholder="Type a code (TOPNEWS, NEWS, MON, CHT, INOV, SENT, COT, OPT, CAL) or a ticker, then Enter" aria-label="Command bar">
-  </form>
-  <div id="updated" class="updated">Loading data…</div>
-</header>
-<div id="tape" class="tape" aria-label="Market ticker tape"></div>
-<nav id="tabs" aria-label="Terminal views"></nav>
-<main id="view"><p class="muted">Loading…</p></main>
-<footer>
-  <p>Built on free public data (Yahoo Finance, RSS news, Polymarket, Kalshi, X posts via unofficial Nitter RSS mirrors, CFTC, Cboe delayed data, Forex Factory calendar with PipAtlas actuals). Not LSEG/Reuters data. Quotes and options chains are delayed; GEX and flow figures are modelled estimates; nothing here is financial advice.</p>
-  <p id="source-status" class="muted"></p>
-</footer>
-<script src="app.js"></script>
+  <a class="skip" href="#view">Skip to content</a>
+  <header>
+    <div class="wrap mast">
+      <a class="brand" href="#TOPNEWS"><img src="mark.svg" alt="" width="29" height="29">Market Terminal</a>
+      <form id="command-form" role="search" autocomplete="off">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+        <input id="command" type="text" placeholder="Search tickers or enter a command" aria-label="Command bar" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="matches" aria-keyshortcuts="/" spellcheck="false">
+        <kbd>/</kbd>
+        <div id="matches" role="listbox" aria-label="Commands and instruments" hidden></div>
+      </form>
+      <div class="tools">
+        <button id="updated" title="View data status" aria-haspopup="dialog" disabled>Loading data…</button>
+        <button id="refresh" class="icon-button" title="Check for new data" aria-label="Check for new data">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.7-6L21 9m0-6v6h-6m6 3a9 9 0 0 1-15.7 6L3 15m0 6v-6h6"/></svg>
+        </button>
+      </div>
+    </div>
+    <nav id="tabs" class="wrap" aria-label="Terminal views"></nav>
+  </header>
+  <div class="tape">
+    <div class="wrap ticker-row">
+      <button id="prev-ticker" aria-label="Previous tickers" hidden>‹</button>
+      <div id="tape" role="group" aria-label="Market ticker tape"></div>
+      <button id="next-ticker" aria-label="Next tickers" hidden>›</button>
+    </div>
+  </div>
+  <main id="view" tabindex="-1" class="wrap"><p class="muted">Loading the latest snapshot…</p></main>
+  <noscript>Enable JavaScript to read the market data.</noscript>
+  <footer class="wrap">
+    <button id="source-status" aria-haspopup="dialog" disabled>Data sources</button>
+    <span>Delayed market data · Singapore time (SGT) · For information only. Options analytics are estimates.</span>
+  </footer>
+  <dialog id="sources" aria-labelledby="source-heading">
+    <div class="section-head"><h2 id="source-heading">Data status</h2>
+      <form method="dialog"><button class="icon-button" aria-label="Close">×</button></form>
+    </div>
+    <div id="source-details"></div>
+    <p class="muted">GitHub schedules a refresh every hour. Runs can be delayed or skipped. Quotes, weekly reports and options have their own timestamps.</p>
+    <a class="text-link" href="https://github.com/ETHANTANE-XIN/market-terminal/actions/workflows/update-data.yml" target="_blank" rel="noopener">View refresh history ↗</a>
+  </dialog>
+  <div id="notice" role="status" aria-live="polite"></div>
 </body>
 </html>

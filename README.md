@@ -1,50 +1,45 @@
 # Market Terminal
 
-[Open Market Terminal](https://ethantane-xin.github.io/market-terminal/) · [View deployment and refresh runs](https://github.com/ETHANTANE-XIN/market-terminal/actions/workflows/update-data.yml)
+[Open the dashboard](https://ethantane-xin.github.io/market-terminal/) · [View refresh history](https://github.com/ETHANTANE-XIN/market-terminal/actions/workflows/update-data.yml)
 
-A static market dashboard with delayed quotes, headlines, charts and an economic calendar. Choose a tab or type a command and press Enter. Use a ticker such as `BTC-USD` to open a chart. Tickers with options data, such as `SPY`, open their options chain.
+Press **/** to search by name, ticker or command. Use the arrow keys and **Enter** to choose a result, or **Esc** to close the list. Try `CHT SPY` for a chart or `SPY` for its options chain. A ticker without a chain in the snapshot, such as `BTC-USD`, opens its chart.
 
 | Command | View |
 | --- | --- |
-| `TOPNEWS` | Leading stories, market snapshot and biggest watchlist moves |
-| `NEWS` | Headlines from MarketWatch, CNBC, Investing.com and FXStreet |
-| `MON` | Watchlist with mini charts. Edits last until you reload the page. |
-| `CHT` | Price history and returns for the selected range |
-| `INOV` | Indices, commodities, crypto, foreign exchange, rates and volatility |
-| `SENT` | Polymarket, Kalshi and public X posts via unofficial Nitter RSS mirrors |
-| `COT` | Weekly CFTC futures positioning |
-| `OPT` | Cboe options data, defaulting to SPY. GLD is the gold proxy. |
-| `CAL` or `ECON` | Forex Factory events in Singapore time with available PipAtlas results |
+| `TOPNEWS` | Chart, biggest watchlist moves, headlines and economic events |
+| `NEWS` | Search headlines and publishers or filter by category. Sources include MarketWatch, CNBC and Investing.com’s general and FX feeds. |
+| `MON` | Sort, hide or restore instruments. This browser remembers hidden symbols when local storage is available. |
+| `CHT` | Yahoo Finance prices and returns over one month to one year |
+| `INOV` | Indices, commodities, crypto, currencies, rates, volatility, stocks and ETFs |
+| `SENT` | Polymarket and Kalshi prices and public X posts via unofficial Nitter mirrors |
+| `COT` | Weekly CFTC futures positioning by market group |
+| `OPT` | Cboe options, initially set to SPY. Try `OPT GLD` for the gold ETF. |
+| `CAL` or `ECON` | This week’s Forex Factory events and available PipAtlas results. Filter by date, impact or currency. |
 
-## Publishing and updates
-
-[Publish Market Terminal](.github/workflows/update-data.yml) handles both deployment and refreshes. This repository uses **Settings → Pages → Build and deployment → Source → GitHub Actions**.
-
-- A push to `main` publishes the committed snapshot immediately, even if data providers are down.
-- At minute 7 of each hour, GitHub Actions runs [the Python fetcher](scripts/fetch_data.py), saves the updated `data.json` to `main` and deploys the site in the same workflow. Scheduled runs can be delayed.
-- To refresh on demand, open [Actions → Publish Market Terminal](https://github.com/ETHANTANE-XIN/market-terminal/actions/workflows/update-data.yml), select **Run workflow**, choose `main` and run it. Reload the site when the deploy job finishes.
-- Only `index.html`, `styles.css`, `app.js` and `data.json` go into the Pages deployment. The code and data in this repository are public.
-
-The workflow uses the built-in GitHub token. [GitHub does not start a Pages build for a commit pushed by that token](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site#troubleshooting-publishing-from-a-branch), so the deploy job publishes the files directly. The build job needs permission to push data updates to `main`. The deploy job has the [permissions required by Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#deploying-github-pages-artifacts).
+Inspect daily values or estimated gamma exposure (GEX) by strike with a pointer, touch or arrow keys. Bookmark the URL to reopen a view. [`#CHT/SPY/3`](https://ethantane-xin.github.io/market-terminal/#CHT/SPY/3) opens SPY’s three-month chart and [`#OPT/GLD`](https://ethantane-xin.github.io/market-terminal/#OPT/GLD) selects GLD options.
 
 ## Data freshness
 
-Check the update time in the header and the source statuses at the bottom of the page. The header shows when the snapshot was generated. Individual quotes, reports and chains have their own timestamps. The page loads the latest snapshot when you open or reload it.
+Select the update time in the header for each source’s status. **Stale** means the snapshot is at least two hours old. Quotes and options are delayed. Times use Singapore time (SGT) when the source supplies a time zone. Otherwise the original publisher time is shown.
 
-If a feed is unavailable, the fetcher reuses previously saved data where possible. The workflow keeps the last deployment online if more than three of the six sections fail or the snapshot fails validation. Look at `meta.sources` in [the live snapshot](https://ethantane-xin.github.io/market-terminal/data.json) or the latest workflow log for details. If scheduled runs stop after a long period without repository activity, check whether the workflow needs to be enabled again in Actions.
+Visible tabs check for a newer [published snapshot](https://ethantane-xin.github.io/market-terminal/data.json) every five minutes. The refresh button checks immediately. Only the [Python fetcher](scripts/fetch_data.py) contacts providers. It reuses previous values when available during outages.
 
-Quotes from Yahoo Finance and options from Cboe are delayed. Dealer gamma exposure and unusual-volume signals are estimates. CFTC positioning is reported weekly. Blank calendar results mean the value has yet to be released or supplied. The PipAtlas feed is intended for personal, non-commercial use. Unofficial X mirrors may be unavailable. This dashboard is for information only and provides no financial advice.
+A missing calendar result means no value was supplied. PipAtlas is intended for personal, non-commercial use. X mirrors can go offline. Options analytics are estimates. This dashboard is for information only.
 
-## Local preview and edits
+## GitHub Pages
 
-Run these commands in the project directory with Python 3.12 or newer. No packages or API keys are required.
+Choose **Settings → Pages → Source → GitHub Actions**. Pushes to `main` publish the committed snapshot. The [workflow](.github/workflows/update-data.yml) schedules a refresh at minute 37 of each hour. [GitHub may delay or skip runs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+
+For fresh provider data, open [Publish Market Terminal](https://github.com/ETHANTANE-XIN/market-terminal/actions/workflows/update-data.yml) and select **Run workflow** on `main`. Manual and scheduled runs validate and commit `data.json` before deploying. The previous site stays online if tests or validation fail, or if more than three of six data sections fail.
+
+## Local preview and tests
+
+Run `python -m http.server 8000 --bind 127.0.0.1` in the project directory and open [the preview](http://127.0.0.1:8000/). Press **Ctrl+C** to stop. The offline checks use Python 3.12 and Node.js 22 or newer, with no extra packages.
 
 ```powershell
-python -m http.server 8000 --bind 127.0.0.1
+python -m unittest discover -s tests
+node --test tests/*.test.js
+node tests/validate_snapshot.js
 ```
 
-Visit [the local preview](http://127.0.0.1:8000/). Opening `index.html` directly can block the browser from loading `data.json`. Press Ctrl+C to stop the server.
-
-To refresh the local copy of the data, run `python scripts/fetch_data.py`. This replaces your local `data.json`. To customize the feeds or symbols, edit the lists in that script. To adjust the schedule, change the UTC cron expression in the workflow.
-
-Before editing, run `git pull --ff-only` to receive hourly updates. If the bot pushes while you work, commit your changes, then run `git pull --rebase` before pushing to `main`.
+Pull the latest changes before editing. Customize instruments and feeds in `scripts/fetch_data.py`. Running `python scripts/fetch_data.py` replaces your local `data.json`.
